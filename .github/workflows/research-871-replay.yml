@@ -164,7 +164,7 @@ jobs:
            const docPath=join(clone,'docs/SRS.md'), reqPath=join(clone,rp), statePath=join(clone,'.repo-guard/projections.json');
            fs.mkdirSync(resolve(statePath,'..'),{recursive:true});
            writeFileSync(docPath,authored);writeFileSync(statePath,state([e]));
-           const commit=message=>{git(clone,'add','docs/SRS.md',rp,'.repo-guard/projections.json');git(clone,'-c','user.name=Research','-c','user.email=research@example.invalid','commit','-qm',message);return git(clone,'rev-parse','HEAD');};
+           const commit=message=>{git(clone,'add','docs/SRS.md',rp,'.repo-guard/projections.json');execFileSync('git',['-c','user.name=Research','-c','user.email=research@example.invalid','-c','commit.gpgsign=false','commit','-qm',message],{cwd:clone,env:{...process.env,GIT_AUTHOR_DATE:'2000-01-01T00:00:00Z',GIT_COMMITTER_DATE:'2000-01-01T00:00:00Z'}});return git(clone,'rev-parse','HEAD');};
            const build=(base,head,y)=>{writeFileSync(outFile,JSON.stringify({[m.id]:status(y)}));const p=spawnSync(process.execPath,[join(rg,'dist/repo-guard.mjs'),'--repo-root',clone,'build','--base',base,'--head',head,'--outputs',outFile],{cwd:clone,encoding:'utf8'});report('M NATIVE BUILD',{base,baseTree:git(clone,'rev-parse',base+'^{tree}'),head,headTree:git(clone,'rev-parse',head+'^{tree}'),exit:p.status,stdout:p.stdout,stderr:p.stderr});assert.equal(p.status,0);return JSON.parse(p.stdout);};
            const a=commit('research: one derived status');
            build(a,a,req);assert.equal(readFileSync(docPath,'utf8'),B);
@@ -195,7 +195,7 @@ jobs:
            const original=await runSample(core,'original'), good=await runSample(dyn,'needed'), bad=await runSample(brokenDyn,'broken');
            assert.equal(good.validHead('A'.repeat(64)),original.validHead('A'.repeat(64)));assert.equal(good.validHead('bad'),false);assert.equal(bad.validHead('A'.repeat(64)),false);
            assert.throws(()=>original.physicalId('bad'),{code:'INVALID_HEAD'});
-           assert.throws(()=>original.packHead('bad','bad'),{code:'INVALID_HEAD'});
+           assert.throws(()=>original.packHead('bad','bad'),{code:'INVALID_BASE64'});assert.throws(()=>original.packHead(new Uint8Array(1),new Uint8Array(32)),{code:'INVALID_HEAD'});
            report('J C ROLE CONTRAST',{root:'HDBMS-01 canonical IDH64 and address validity, scoped test evidence',guard:'KEEP; remove guard -> invalid head accepted',shared:'ensure has 121 references; two observed negative clients physicalId/packHead',dynamic:'KEEP in tested scenario; broken callback violates validHead positive oracle',calledPure:'REVIEW; no observed useful effect in limited domain',getter:'NOT PURE; observed getter effect'});
            report('J DYNAMIC BINDING',{binding:bindings(dyn).pilotNeeded,unchangedExports:Object.keys(good).sort().join(',')===Object.keys(original).sort().join(',')});
           }finally{rmSync(dir,{recursive:true,force:true});}
