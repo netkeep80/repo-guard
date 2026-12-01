@@ -1,108 +1,158 @@
-name: Research 871 native replay
+name: Research 872-873 bounded pilots
 on:
   push:
     branches: [research/871-native-replay]
 permissions:
   contents: read
-  issues: read
 jobs:
-  replay:
+  pilots:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
           ref: 74db97791e6da8a75287164f0d0b41579108f114
-          fetch-depth: 0
+          path: rg
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: netkeep80/html_dbms
+          ref: 5c624bb45e9affacf70ccc9edc0163af0898776f
+          path: consumer
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-      - name: Install exact release dependencies
+      - name: Install existing locked dev dependencies
         run: |
-          git --version
-          node --version
-          npm --version
-          python3 --version
-          npm ci --ignore-scripts --no-audit --no-fund
-      - name: Frozen replay and regression
-        env:
-          GH_TOKEN: ${{ github.token }}
+          npm ci --ignore-scripts --no-audit --no-fund --prefix rg
+          npm ci --ignore-scripts --no-audit --no-fund --prefix consumer
+      - name: Run bounded pilots on copies
         run: |
-          python3 -u - <<'PY'
-          import hashlib, json, os, re, subprocess as sp, sys, tempfile, urllib.request
-          from pathlib import Path
-          BASE='74db97791e6da8a75287164f0d0b41579108f114'
-          TREE='b5b4f2f2d38685bbc992861de8d021cacf958692'
-          DIGEST='19fabc2b2047f29679710b4187fef6843b139bd63856f8bef20b35b83bb6908b'
-          def sha(b): return hashlib.sha256(b).hexdigest()
-          token=os.environ.pop('GH_TOKEN')
-          env={**os.environ,'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull,'GIT_AUTHOR_NAME':'Research','GIT_COMMITTER_NAME':'Research','GIT_AUTHOR_EMAIL':'research@example.invalid','GIT_COMMITTER_EMAIL':'research@example.invalid','GIT_AUTHOR_DATE':'2000-01-01T00:00:00Z','GIT_COMMITTER_DATE':'2000-01-01T00:00:00Z'}
-          def run(args, verbose=False):
-              p=sp.run([str(a) for a in args],env=env,capture_output=True)
-              if verbose or p.returncode:
-                  print('$',*args,'exit',p.returncode,flush=True)
-                  print(p.stdout.decode(),end='',flush=True)
-                  print(p.stderr.decode(),end='',flush=True)
-              assert p.returncode==0,(args,p.returncode)
-              return p.stdout
-          def git(*a): return run(['git',*a])
-          assert git('rev-parse','HEAD').decode().strip()==BASE
-          assert git('rev-parse','HEAD^{tree}').decode().strip()==TREE
-          entries=git('ls-tree','-r','-z',BASE).split(b'\0')[:-1]
-          assert len(entries)==152
-          for entry in entries:
-              meta,path=entry.split(b'\t',1)
-              mode,kind,oid=meta.split()
-              assert kind==b'blob'
-              b=Path(os.fsdecode(path)).read_bytes()
-              assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==oid.decode()
-          assert sha(Path('package-lock.json').read_bytes())=='dfa0b050dadf1a1b69517c241c79a04704ee8f063e432aef8fb1a7a00457652a'
-          print('RELEASE CHECKOUT EXACT 152/152',BASE,TREE,flush=True)
-          rows=[]
-          scripts={}
-          for id in [7311986617,7312013680,7312025420,7320764885,7320710566,7312151144,7320655092,7320742577]:
-              req=urllib.request.Request('https://api.github.com/repos/netkeep80/repo-guard/issues/comments/'+str(id),headers={'User-Agent':'repo-guard-871-replay','Accept':'application/vnd.github+json','Authorization':'Bearer '+token})
-              with urllib.request.urlopen(req,timeout=30) as f: r=json.load(f)
-              body=r['body']; b=body.encode()
-              row=dict(id=id,url=r['html_url'],body=body,sha256=sha(b),bytes=len(b))
-              if id in (7312025420,7320764885):
-                  s=re.search(r'^```python\n(.*?)\n```$',body,re.S|re.M).group(1)+'\n'
-                  row['script_sha256']=sha(s.encode());scripts[id]=s
-              rows.append(row)
-          b=(json.dumps(dict(repo='netkeep80/repo-guard',release_commit=BASE,release_tree=TREE,inputs=rows),sort_keys=True,ensure_ascii=False,separators=(',',':'))+'\n').encode()
-          assert len(b)==86001 and sha(b)==DIGEST
-          print('FROZEN CORPUS EXACT',DIGEST,flush=True)
-          cli=Path('dist/repo-guard.mjs').resolve()
-          with tempfile.TemporaryDirectory() as td:
-              for id in (7312025420,7320764885):
-                  script=Path(td)/str(id); script.write_text(scripts[id])
-                  out=run([sys.executable,script,cli],True).decode().splitlines()
-                  if id==7312025420:
-                      expected=re.search(r'Фактически получено:\s*```text\n(.*?)\n```',next(r['body'] for r in rows if r['id']==id),re.S).group(1).splitlines()
-                      assert out==expected,'R0 exact stdout mismatch'
-                  else:
-                      assert len(out)==6
-                      for i,(case,head,t) in enumerate([('redundant_call','fce0d52cc7d891be126c89c26285063801dca438','6e0ab0385fb25dff258fd66c5abe046344cd6828'),('same_id','83f92be1841c1cda80606cb3647f79ae23bba1a9','11d549506ff61c2e6a00cd3515bf7026a9a2d446'),('editorial','cf3724a2cd00abbb339d6687d81963302679b3b0','cbea3cad29e8b39f9e7ac8b4ef0d952d2dc6dd2b')]):
-                          assert out[2*i]=='probe(2,3) 5 tree '+t
-                          assert out[2*i+1]==f"{case} 5854f78b5f498ccd75f3b18d4f962f676ff7f9f5 {head} 0 True {{'base': True, 'head': True, 'tracked': 2, 'justified': 2}} {{'base': True, 'head': True, 'rooted': 1}} True []"
-          print('R0+R1 7/7 EXACT',flush=True)
-          for head in (BASE,'99511f544f09b25054cd14c39e9cc89db902e886'):
-              if head!=BASE:
-                  path=Path('src/compiler-core.mts'); path.write_bytes(path.read_bytes()+b'\nfunction unusedResearchWitness(){return 42;}\n')
-                  git('add',str(path));git('-c','commit.gpgsign=false','commit','-qm','content research: private declaration')
-                  assert git('rev-parse','HEAD').decode().strip()==head
-                  assert git('rev-parse','HEAD^{tree}').decode().strip()=='09b93dbf5e3802033155946517aaf220d4253ffc'
-              r=json.loads(run(['node',cli,'--repo-root',Path.cwd(),'check','--base',BASE,'--head',head,'--format','json'],True))
-              assert r['ok'] and r['j1']=={'base':True,'head':True,'tracked':152,'justified':152} and r['j2']=={'base':True,'head':True,'rooted':9} and r['j3']['ok'] and not r['diagnostics']
-              if head!=BASE: assert sorted(r['j3']['affectedRequirements'])==['RG-04','RG-08']
-          git('checkout','--detach',BASE)
-          print('SELF-HOST 2/2 EXACT',flush=True)
-          patterns=['test-707-i3*.mjs','test-707-i4*.mjs','test-707-i5*.mjs','test-707-i7*.mjs','test-798*.mjs','test-799*.mjs','test-800*.mjs']
-          tests=[p for pattern in patterns for p in sorted(Path('tests').glob(pattern))]
-          assert len(tests)==len(set(tests))==7
-          out=run(['node','--test','--test-reporter=tap',*tests],True).decode()
-          for key,value in [('tests',120),('pass',120),('fail',0),('skipped',0),('cancelled',0)]:
-              assert re.search(r'^# '+key+r' '+str(value)+r'\s*$',out,re.M),key
-          print('NATIVE REPLAY COMPLETE: 9/9 CLI, 120/120 regression',flush=True)
-          PY
+          node --input-type=module - <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {execFileSync,spawnSync} from 'node:child_process';
+          import {createRequire} from 'node:module';
+          import {resolve,join} from 'node:path';
+          import {tmpdir} from 'node:os';
+          import {pathToFileURL} from 'node:url';
+          import {performance} from 'node:perf_hooks';
+          const rg=resolve('rg'), h=resolve('consumer'), R='74db97791e6da8a75287164f0d0b41579108f114', H='5c624bb45e9affacf70ccc9edc0163af0898776f';
+          const load=p=>import(pathToFileURL(join(rg,'dist',p)).href);
+          const requireH=createRequire(join(h,'package.json')), requireR=createRequire(join(rg,'package.json'));
+          const sha=x=>createHash('sha256').update(x).digest('hex');
+          const bytes=x=>Buffer.byteLength(x,'utf8');
+          const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+          const get=(p,hash)=>{const b=readFileSync(join(h,p)); assert.equal(createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex'),hash);return b.toString('utf8');};
+          assert.equal(git(rg,'rev-parse','HEAD'),R);assert.equal(git(h,'rev-parse','HEAD'),H);
+          assert.equal(git(rg,'rev-parse','HEAD^{tree}'),'b5b4f2f2d38685bbc992861de8d021cacf958692');
+          const srs=get('docs/SRS.md','34719459db59e50417036a907e5b88807926bcea');
+          const rp='requirements/html-dbms/HDBMS-36.rg.yaml', req=get(rp,'311621a02dc247b8eb0a2e4005c7c71bcc2f26a9');
+          const core=get('src/core.js','a34a9946cde1d33adbad18ff3f453495d6966b3c');
+          const report=(tag,value)=>console.log(tag,JSON.stringify(value));
+          const {parseMarkdown}=await load('markdown-parser.mjs');
+          const {listMarkdownSections,replaceOwnedMarkdownBlock,readOwnedMarkdownBlock}=await load('markdown-structure.mjs');
+          const {normalizeProjectionModel,projectionModelIdentity}=await load('projection-model.mjs');
+          const {evaluateProjectionCheck}=await load('projection-check.mjs');
+          const YAML=requireR('yaml');
+          function lines(s){let pos=0;return (s.match(/[^\n]*\n|[^\n]+$/g)||[]).map((text,i)=>{const start=pos;pos+=bytes(text);return {n:i+1,text:text.replace(/\r?\n$/,''),start,end:pos};});}
+          function classify(s,mode){
+           const ls=lines(s), p=parseMarkdown(s), heads=new Set(p.headings.map(x=>x.line)), fences=new Map();
+           for(const x of p.codeBlocks)for(let i=x.startLine;i<=x.endLine;i++)fences.set(i,x.startLine);
+           let opened=null, units=[], kind=null;
+           for(const l of ls){let k;
+            if(mode==='native'){k=fences.has(l.n)?'fence:'+fences.get(l.n):heads.has(l.n)?'heading':l.text.trim()===''?'separator':/^<a id=|^<!-- owned:/.test(l.text)?'marker':'paragraph';}
+            else {const m=l.text.match(/^\s*(`{3,}|~{3,})(.*)$/);
+              if(opened){k='fence:'+opened.line;if(m&&m[1][0]===opened.mark&&m[1].length>=opened.size&&m[2].trim()==='')opened=null;}
+              else if(m){opened={line:l.n,mark:m[1][0],size:m[1].length};k='fence:'+l.n;}
+              else k=/^[ \t]{0,3}#{1,6}\s+\S/.test(l.text)?'heading':l.text.trim()===''?'separator':/^<a id=|^<!-- owned:/.test(l.text)?'marker':'paragraph';
+            }
+            if(k===kind&&(k==='paragraph'||k==='separator'||k.startsWith('fence:'))){units.at(-1).end=l.end;units.at(-1).last=l.n;}
+            else {units.push({kind:k,start:l.start,end:l.end,first:l.n,last:l.n});kind=k;}
+           }
+           assert.equal(units.reduce((n,x)=>n+x.end-x.start,0),bytes(s));
+           return {units,errors:p.errors,open:!!opened};
+          }
+          function inventory(s){const a=classify(s,'native'),b=classify(s,'independent');assert.deepEqual(a.units,b.units);assert.equal(a.errors.length,0);assert.equal(b.open,false);return a.units;}
+          const u=inventory(srs), sections=listMarkdownSections(srs);
+          assert.deepEqual(sections.map(x=>x.diagnosticLine),u.filter(x=>x.kind==='heading').map(x=>x.first));
+          const totals={};for(const x of u){const k=x.kind.split(':')[0];totals[k]??={units:0,bytes:0};totals[k].units++;totals[k].bytes+=x.end-x.start;}
+          report('M INVENTORY',{bytes:bytes(srs),sections:sections.length,anchors:sections.filter(x=>x.anchorId).length,totals,units:u});
+          const fence='```';for(const s of ['Пролог\r\n\r\n# Один\r\n\r\n😀\r\n'+fence+'\r\n# not heading\r\n'+fence+'\r\n# Один\r\nпоследний','\ufeff# BOM\n\ntext']){const a=inventory(s);report('M BOUNDARY',{bytes:bytes(s),units:a,bom:s.startsWith('\ufeff'),note:'BOM-leading heading is prose in declared released grammar; not universal Markdown'});}
+          const heading='## #58/C0 — кандидатный контракт компактификации (не действующая норма)';
+          assert.equal(srs.split(heading).length,2);
+          const start=srs.indexOf(heading), prefix=srs.slice(0,start);
+          const old=srs.slice(start);
+          assert.ok(old.includes('HDBMS-36–41 lifecycle false'));
+          const sourceValue=y=>YAML.parse(y).lifecycle;
+          assert.deepEqual(sourceValue(req),{accepted:true,current:true,published:true});
+          const nextReq=req.replace('accepted: true, current: true, published: true','accepted: false, current: false, published: false');
+          assert.notEqual(nextReq,req);
+          const editorial='## #58/C0 — исторический проект компактификации\n\n[Проект C0](compact-58-C0.md) и [проект матрицы C1](compact-58-acceptance.md). Проект: verified root S → новый пустой store → ровно один стандартный genesis, исходная БД неизменна, новый словарь от empty(), exact candidate preview и explicit publication. [Фактическая реализация C1](compact-58-C1-status.md). Актуальный статус HDBMS-36 — в [каноническом требовании](../'+rp+').\n';
+          const A=prefix+editorial;
+          assert.ok(A.startsWith(prefix)&&!A.includes('HDBMS-36–41 lifecycle false'));
+          const status=y=>'HDBMS-36 lifecycle: '+['accepted','current','published'].map(k=>k+'='+sourceValue(y)[k]).join(', ');
+          const check=(doc,y)=>doc.split('\n').filter(l=>l.startsWith('HDBMS-36 lifecycle: ')).length===1&&doc.split('\n').includes(status(y));
+          const authored=prefix+'<a id="compact-status"></a>\n'+editorial;
+          const block={blockId:'compact-status',beginMarker:'<!-- owned:compact-status:start -->',endMarker:'<!-- owned:compact-status:end -->'};
+          const make=(src,y)=>replaceOwnedMarkdownBlock({source:src,mode:'hybrid',anchorId:'compact-status',block,generatedContent:status(y)});
+          const B=make(authored,req), B2=make(B,nextReq);
+          assert.ok(check(B,req)&&!check(B,nextReq)&&check(B2,nextReq));
+          assert.equal(make(B,req),B);
+          const outside=s=>{const x=readOwnedMarkdownBlock(s,block);return s.slice(0,x.start)+s.slice(x.end);};
+          assert.equal(outside(B),outside(B2));
+          assert.throws(()=>replaceOwnedMarkdownBlock({source:B,mode:'source',anchorId:'compact-status',block,generatedContent:'X'}),/read-only/);
+          const model=(id,ownership='hybrid')=>normalizeProjectionModel({schema:'repo-guard/projection-model/v0',id,sources:[{id:'status-source',kind:'repository_content',path:rp,algorithm:'sha256'}],target:{path:'docs/SRS.md',ownership,...(ownership==='hybrid'?{locator:{kind:'markdown_owned_block',anchor_id:'compact-status',block_id:block.blockId,begin_marker:block.beginMarker,end_marker:block.endMarker}}:{})},generator:{contract_id:'pilot-status/v1'},required_evidence:[]});
+          function entry(m,doc,y){return {state:'live',model:m,build:{schema:'repo-guard/projection-build-record/v0',projection_id:m.id,model_identity:projectionModelIdentity(m),source_identities:[{source_id:'status-source',algorithm:'sha256',digest:sha(y)}],generator:{contract_id:'pilot-status/v1',tool_identity:'pilot@1'},configuration_digest:sha('pilot'),output_identity:{algorithm:'sha256',digest:sha(m.target.ownership==='hybrid'?readOwnedMarkdownBlock(doc,block).content:doc)},evidence:[]},current_generator:{tool_identity:'pilot@1',configuration_digest:sha('pilot')}};}
+          const state=entries=>JSON.stringify({schema:'repo-guard/projection-check/v0',entries});
+          const m=model('pilot.status'), e=entry(m,B,req), e2=entry(m,B2,nextReq);
+          const proj=(doc,y,head,base=head)=>{const readFile=p=>p===rp?y:p==='docs/SRS.md'?doc:null;return evaluateProjectionCheck({baseRaw:state(base),headRaw:state(head),readHead:readFile,facts:{readFile,diff:{files:{checked:[]}}}});};
+          function expect(label,result,ok){report(label,{ok:result.ok,diagnostics:result.diagnostics,analyses:result.analyses.map(x=>({id:x.projection_id,freshness:x.freshness,reasons:x.reasons}))});assert.equal(result.ok,ok,label);}
+          expect('M B current',proj(B,req,[e]),true);
+          expect('M B stale source',proj(B,nextReq,[e]),false);
+          expect('M B rebuilt',proj(B2,nextReq,[e2],[e]),true);
+          expect('M B changed output',proj(B.replace(status(req),'MANUAL'),req,[e]),false);
+          expect('M B competing writer',proj(B,req,[e,entry(model('pilot.conflict'),B,req)]),false);
+          const unrelated=B+'\\nНовый редакционный пример.\\n'.replaceAll('\\n','\n');
+          expect('M B free authored paragraph',proj(unrelated,req,[e]),true);
+          expect('M B retained',proj(B,req,[{state:'retained',model:m}],[e]),true);
+          expect('M B SOURCE handoff',proj(B,req,[{state:'source',model:m}],[e]),true);
+          const mg=model('pilot.full','generated'), eg=entry(mg,B,req);
+          expect('M B generated',proj(B,req,[eg]),true);
+          expect('M B generated manual edit',proj(unrelated,req,[eg]),false);
+          function paraDelta(base,head){const values=s=>inventory(s).filter(x=>x.kind==='paragraph').map(x=>Buffer.from(s).subarray(x.start,x.end).toString());const a=values(base),b=values(head);const remaining=[...a], added=[];for(const x of b){const i=remaining.indexOf(x);if(i<0)added.push(x);else remaining.splice(i,1);}return {added:added.map(x=>({sha256:sha(x),bytes:bytes(x),warrant:'REVIEW'})),removed:remaining.map(x=>({sha256:sha(x),bytes:bytes(x)}))};}
+          const unsupported=B+'\nUnapproved new feature.\n', diff=paraDelta(B,unsupported);assert.equal(diff.added.length,1);report('M C paragraph delta',diff);
+          const mdCost=[];for(let i=0;i<5;i++){let t=performance.now();assert.ok(check(B,req));let a=performance.now()-t;t=performance.now();assert.ok(proj(B,req,[e]).ok);let b=performance.now()-t;t=performance.now();paraDelta(B,unsupported);let c=performance.now()-t;mdCost.push([a,b,c]);}
+          report('M COST',{original:bytes(srs),A:bytes(A),B:bytes(B),owned:bytes(readOwnedMarkdownBlock(B,block).content),projectionState:bytes(state([e])),AIndependentStatusCopies:0,BGeneratedStatusCopies:1,BManualWriters:1,subjectRelationsAdded:0,msDirectProjectionDelta:mdCost,humanTime:'UNKNOWN'});
+          // JS pilot: exact consumer's existing parsers, independent structural counts.
+          const acorn=requireH('acorn'), babel=requireH('@babel/parser'), traverse=requireH('@babel/traverse').default;
+          report('J PARSERS',{acorn:requireH('acorn/package.json').version,babel:requireH('@babel/parser/package.json').version,typescript:requireR('typescript/package.json').version});
+          let tsApi=false;try{tsApi=typeof requireR('typescript').createSourceFile==='function';}catch{}report('J TS7 API',{createSourceFile:tsApi});
+          const fnKinds=new Set(['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression']);
+          function collect(n,out){if(!n||typeof n!=='object')return;if(Array.isArray(n)){for(const x of n)collect(x,out);return;}if(fnKinds.has(n.type))out.push({kind:n.type,name:n.id?.name??null,start:n.start,end:n.end});for(const [k,v] of Object.entries(n)){if(['loc','range','start','end','tokens','comments','leadingComments','trailingComments','innerComments','extra'].includes(k))continue;if(v&&typeof v==='object')collect(v,out);}}
+          function observe(s){const comments=[],a=acorn.parse(s,{ecmaVersion:'latest',sourceType:'module',onComment:comments}),b=babel.parse(s,{sourceType:'module',plugins:['estree']}).program;const aa=[],bb=[];collect(a,aa);collect(b,bb);const sort=x=>x.sort((a,b)=>a.start-b.start||a.end-b.end);assert.deepEqual(sort(aa),sort(bb));assert.deepEqual(a.body.map(x=>[x.type,x.start,x.end]),b.body.map(x=>[x.type,x.start,x.end]));const ranges=aa.map(x=>({...x,byteStart:bytes(s.slice(0,x.start)),byteEnd:bytes(s.slice(0,x.end))}));for(const x of ranges)assert.ok(x.byteStart<x.byteEnd&&x.byteEnd<=bytes(s));return {a,functions:ranges,comments};}
+          const j=observe(core);
+          const topBytes=j.a.body.reduce((n,x)=>n+bytes(core.slice(x.start,x.end)),0);
+          report('J INVENTORY',{bytes:bytes(core),topLevel:j.a.body.length,functions:j.functions.length,named:j.functions.filter(x=>x.name).length,anonymous:j.functions.filter(x=>!x.name).length,comments:j.comments.length,topLevelBytes:topBytes,residueBytes:bytes(core)-topBytes,functionsRanges:j.functions});
+          function bindings(s){const ast=babel.parse(s,{sourceType:'module'}),out={};traverse(ast,{Program(p){for(const [name,b] of Object.entries(p.scope.bindings))if(b.path.isFunctionDeclaration())out[name]={refs:b.referencePaths.length,referenced:b.referenced,exported:b.referencePaths.some(x=>x.parentPath.isExportSpecifier())};p.stop();}});return out;}
+          const b0=bindings(core);assert.equal(b0.sameHead.refs,0);assert.ok(b0.validHead.refs>0&&b0.ensure.refs>0);report('J B baseline',{unused:Object.entries(b0).filter(([n,b])=>!b.referenced).map(([n])=>n),sameHead:b0.sameHead,validHead:b0.validHead,ensure:b0.ensure});
+          const dead='function sameHead(a,b){return validHead(a)&&a===b;}\n';assert.equal(core.split(dead).length,2);
+          const cleaned=core.replace(dead,'');
+          const target='function validHead(h){';assert.equal(core.split(target).length,2);
+          const variants={unused:core.replace(dead,dead+'function pilotUnused(){return 42;}\n'),called:core.replace(target,'function pilotPure(){return 42;}\n'+target+'pilotPure();'),discarded:core.replace(target,target+'1+2;'),getter:core.replace(target,target+'h?.pilot;'),guard:core.replace("ensure(validHead(h),'INVALID_HEAD','Invalid HEAD');return decodeBytes(h);","return decodeBytes(h);"),format:core.replace(target,'function validHead (h) { '),dynamic:core.replace(target,'function pilotDispatch(){return 7;}\nconst pilotTable={x:pilotDispatch};\n'+target+'pilotTable["x"]();')};
+          for(const [k,s] of Object.entries(variants))assert.notEqual(s,core,k);
+          for(const [k,s] of Object.entries(variants)){const p=observe(s),b=bindings(s);report('J B variant',{case:k,functions:p.functions.length,unused:Object.entries(b).filter(([n,x])=>!x.referenced).map(([n])=>n),pilotPure:b.pilotPure,pilotDispatch:b.pilotDispatch,byteDelta:bytes(s)-bytes(core)});}
+          const d=mkdtempSync(join(tmpdir(),'rg873-'));
+          try{
+           const sample=async(s,k)=>{const p=join(d,k+'.mjs');writeFileSync(p,s);const mod=await import(pathToFileURL(p).href);const cases=['A'.repeat(64),'A'.repeat(63),null,{},'!',undefined];let values=cases.map(x=>mod.validHead(x));let invalid;try{invalid={value:mod.physicalId('bad')};}catch(e){invalid={code:e.code??null,name:e.name};}let getter;try{getter={value:mod.validHead({get pilot(){throw new Error('getter-observable');}})};}catch(e){getter={error:e.message};}return {values,invalid,getter,exports:Object.keys(mod).sort()};};
+           const baseline=await sample(core,'base');assert.deepEqual(baseline.values,[true,false,false,false,false,false]);assert.equal(baseline.invalid.code,'INVALID_HEAD');
+           for(const [k,s] of Object.entries({cleaned,...variants})){const actual=await sample(s,k);assert.deepEqual(actual.exports,baseline.exports);if(k==='getter')assert.notDeepEqual(actual.getter,baseline.getter);else if(k==='guard')assert.notDeepEqual(actual.invalid,baseline.invalid);else assert.deepEqual(actual,baseline,k);report('J ORACLE',{case:k,values:actual.values,invalid:actual.invalid,getter:actual.getter,exports:actual.exports.length,equal:JSON.stringify(actual)===JSON.stringify(baseline)});}
+          }finally{rmSync(d,{recursive:true,force:true});}
+          const product=join(h,'src/core.js');
+          try{for(const [k,s] of [['baseline',core],['sameHead-removal',cleaned]]){writeFileSync(product,s);const t=performance.now();for(const test of ['tests/numeric47.test.cjs','tests/compact58.test.cjs']){const p=spawnSync(process.execPath,[test],{cwd:h,encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024});report('J DOMAIN TEST',{case:k,test,exit:p.status,stdout:p.stdout,stderr:p.stderr});assert.equal(p.status,0,test);}report('J DOMAIN ELAPSED',{case:k,ms:performance.now()-t});}}finally{writeFileSync(product,core);}
+          const cost=[];for(let i=0;i<5;i++){let t=performance.now();observe(core);let a=performance.now()-t;t=performance.now();bindings(core);cost.push([a,performance.now()-t]);}
+          report('J COST',{original:bytes(core),cleaned:bytes(cleaned),removed:bytes(core)-bytes(cleaned),newRuntimeDeps:0,newProductMetadata:0,msDualParserBinding:cost,humanTime:'UNKNOWN'});
+          report('PILOTS FIRST PASS',{markdown:'executed',javascript:'executed',scope:'selected pre-registered controls only; no universal sufficiency, no production approval'});
+          JS
