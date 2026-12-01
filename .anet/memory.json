@@ -1,0 +1,10 @@
+{
+  "project": "netkeep80/repo-guard",
+  "protocol": "https://github.com/netkeep80/anet-memory/blob/2cc0c6516a4a992b39b642a91f78987a6489d3aa/ARCHITECTURE.md",
+  "memory": {
+    "ref": "refs/heads/anet/memory",
+    "record": ".anet/generation.json"
+  },
+  "roadmap": "https://github.com/netkeep80/repo-guard/issues/518",
+  "start": "Resolve the current GitHub ref, read the record at that exact commit, validate generation and predecessor, retrieve the selected Library root by exact identity, verify size and SHA-256, then read the bounded summary. Follow links lazily. Tasks and decisions belong to GitHub Issues. For later generations pin parent to the current authority commit, update the ref without force and reread it."
+}

@@ -1,0 +1,14 @@
+{
+  "schema": "anet-github-library-generation/research-1",
+  "scope": "repo-guard.memory",
+  "generation": 1,
+  "predecessor_commit": null,
+  "root": {
+    "path": "/repo-guard-anet-g01.json",
+    "file_id": "file_0000000093608212b68db13df7d83161",
+    "library_file_id": "libfile_3ff2fabb8184819180f780cc4193a1aa",
+    "size_bytes": 4986,
+    "sha256": "34d854f372c16f88eccef798ae4bbde5331df32255f6ff602d29b516008170af"
+  },
+  "application_effects_allowed": false
+}
