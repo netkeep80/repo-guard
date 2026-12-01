@@ -1,0 +1,104 @@
+name: Research 871 native replay
+on:
+  push:
+    branches: [research/871-native-replay]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 74db97791e6da8a75287164f0d0b41579108f114
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Install exact release dependencies
+        run: |
+          git --version
+          node --version
+          npm --version
+          python3 --version
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Frozen replay and regression
+        run: |
+          python3 -u - <<'PY'
+          import hashlib, json, os, re, subprocess as sp, sys, tempfile, urllib.request
+          from pathlib import Path
+          BASE='74db97791e6da8a75287164f0d0b41579108f114'
+          TREE='b5b4f2f2d38685bbc992861de8d021cacf958692'
+          DIGEST='19fabc2b2047f29679710b4187fef6843b139bd63856f8bef20b35b83bb6908b'
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          env={**os.environ,'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull,'GIT_AUTHOR_NAME':'Research','GIT_COMMITTER_NAME':'Research','GIT_AUTHOR_EMAIL':'research@example.invalid','GIT_COMMITTER_EMAIL':'research@example.invalid','GIT_AUTHOR_DATE':'2000-01-01T00:00:00Z','GIT_COMMITTER_DATE':'2000-01-01T00:00:00Z'}
+          def run(args, verbose=False):
+              p=sp.run([str(a) for a in args],env=env,capture_output=True)
+              if verbose or p.returncode:
+                  print('$',*args,'exit',p.returncode,flush=True)
+                  print(p.stdout.decode(),end='',flush=True)
+                  print(p.stderr.decode(),end='',flush=True)
+              assert p.returncode==0,(args,p.returncode)
+              return p.stdout
+          def git(*a): return run(['git',*a])
+          assert git('rev-parse','HEAD').decode().strip()==BASE
+          assert git('rev-parse','HEAD^{tree}').decode().strip()==TREE
+          entries=git('ls-tree','-r','-z',BASE).split(b'\0')[:-1]
+          assert len(entries)==152
+          for entry in entries:
+              meta,path=entry.split(b'\t',1)
+              mode,kind,oid=meta.split()
+              assert kind==b'blob'
+              b=Path(os.fsdecode(path)).read_bytes()
+              assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==oid.decode()
+          assert sha(Path('package-lock.json').read_bytes())=='dfa0b050dadf1a1b69517c241c79a04704ee8f063e432aef8fb1a7a00457652a'
+          print('RELEASE CHECKOUT EXACT 152/152',BASE,TREE,flush=True)
+          rows=[]
+          scripts={}
+          for id in [7311986617,7312013680,7312025420,7320764885,7320710566,7312151144,7320655092,7320742577]:
+              req=urllib.request.Request('https://api.github.com/repos/netkeep80/repo-guard/issues/comments/'+str(id),headers={'User-Agent':'repo-guard-871-replay','Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=30) as f: r=json.load(f)
+              body=r['body']; b=body.encode()
+              row=dict(id=id,url=r['html_url'],body=body,sha256=sha(b),bytes=len(b))
+              if id in (7312025420,7320764885):
+                  s=re.search(r'^```python\n(.*?)\n```$',body,re.S|re.M).group(1)+'\n'
+                  row['script_sha256']=sha(s.encode());scripts[id]=s
+              rows.append(row)
+          b=(json.dumps(dict(repo='netkeep80/repo-guard',release_commit=BASE,release_tree=TREE,inputs=rows),sort_keys=True,ensure_ascii=False,separators=(',',':'))+'\n').encode()
+          assert len(b)==86001 and sha(b)==DIGEST
+          print('FROZEN CORPUS EXACT',DIGEST,flush=True)
+          cli=Path('dist/repo-guard.mjs').resolve()
+          with tempfile.TemporaryDirectory() as td:
+              for id in (7312025420,7320764885):
+                  script=Path(td)/str(id); script.write_text(scripts[id])
+                  out=run([sys.executable,script,cli],True).decode().splitlines()
+                  if id==7312025420:
+                      expected=re.search(r'Фактически получено:\s*```text\n(.*?)\n```',next(r['body'] for r in rows if r['id']==id),re.S).group(1).splitlines()
+                      assert out==expected,'R0 exact stdout mismatch'
+                  else:
+                      assert len(out)==6
+                      for i,(case,head,t) in enumerate([('redundant_call','fce0d52cc7d891be126c89c26285063801dca438','6e0ab0385fb25dff258fd66c5abe046344cd6828'),('same_id','83f92be1841c1cda80606cb3647f79ae23bba1a9','11d549506ff61c2e6a00cd3515bf7026a9a2d446'),('editorial','cf3724a2cd00abbb339d6687d81963302679b3b0','cbea3cad29e8b39f9e7ac8b4ef0d952d2dc6dd2b')]):
+                          assert out[2*i]=='probe(2,3) 5 tree '+t
+                          assert out[2*i+1]==f"{case} 5854f78b5f498ccd75f3b18d4f962f676ff7f9f5 {head} 0 True {{'base': True, 'head': True, 'tracked': 2, 'justified': 2}} {{'base': True, 'head': True, 'rooted': 1}} True []"
+          print('R0+R1 7/7 EXACT',flush=True)
+          for head in (BASE,'99511f544f09b25054cd14c39e9cc89db902e886'):
+              if head!=BASE:
+                  path=Path('src/compiler-core.mts'); path.write_bytes(path.read_bytes()+b'\nfunction unusedResearchWitness(){return 42;}\n')
+                  git('add',str(path));git('-c','commit.gpgsign=false','commit','-qm','content research: private declaration')
+                  assert git('rev-parse','HEAD').decode().strip()==head
+                  assert git('rev-parse','HEAD^{tree}').decode().strip()=='09b93dbf5e3802033155946517aaf220d4253ffc'
+              r=json.loads(run(['node',cli,'--repo-root',Path.cwd(),'check','--base',BASE,'--head',head,'--format','json'],True))
+              assert r['ok'] and r['j1']=={'base':True,'head':True,'tracked':152,'justified':152} and r['j2']=={'base':True,'head':True,'rooted':9} and r['j3']['ok'] and not r['diagnostics']
+              if head!=BASE: assert sorted(r['j3']['affectedRequirements'])==['RG-04','RG-08']
+          git('checkout','--detach',BASE)
+          print('SELF-HOST 2/2 EXACT',flush=True)
+          patterns=['test-707-i3*.mjs','test-707-i4*.mjs','test-707-i5*.mjs','test-707-i7*.mjs','test-798*.mjs','test-799*.mjs','test-800*.mjs']
+          tests=[p for pattern in patterns for p in sorted(Path('tests').glob(pattern))]
+          assert len(tests)==len(set(tests))==7
+          out=run(['node','--test',*tests],True).decode()
+          for key,value in [('tests',120),('pass',120),('fail',0),('skipped',0),('cancelled',0)]:
+              assert re.search(r'^# '+key+r' '+str(value)+r'\s*$',out,re.M),key
+          print('NATIVE REPLAY COMPLETE: 9/9 CLI, 120/120 regression',flush=True)
+          PY
