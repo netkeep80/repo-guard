@@ -154,5 +154,53 @@ jobs:
           try{for(const [k,s] of [['baseline',core],['sameHead-removal',cleaned]]){writeFileSync(product,s);const t=performance.now();for(const test of ['tests/numeric47.test.cjs','tests/compact58.test.cjs']){const p=spawnSync(process.execPath,[test],{cwd:h,encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024});report('J DOMAIN TEST',{case:k,test,exit:p.status,stdout:p.stdout,stderr:p.stderr});assert.equal(p.status,0,test);}report('J DOMAIN ELAPSED',{case:k,ms:performance.now()-t});}}finally{writeFileSync(product,core);}
           const cost=[];for(let i=0;i<5;i++){let t=performance.now();observe(core);let a=performance.now()-t;t=performance.now();bindings(core);cost.push([a,performance.now()-t]);}
           report('J COST',{original:bytes(core),cleaned:bytes(cleaned),removed:bytes(core)-bytes(cleaned),newRuntimeDeps:0,newProductMetadata:0,msDualParserBinding:cost,humanTime:'UNKNOWN'});
+          // Narrow follow-up: actual materialization and distinguishable subject roles.
+          const fs=await import('node:fs');
+          const lab=mkdtempSync(join(tmpdir(),'rg872-'));
+          try{
+           const clone=join(lab,'consumer'), outFile=join(lab,'outputs.json');
+           execFileSync('git',['clone','--shared','--no-checkout',h,clone],{stdio:'pipe'});
+           git(clone,'checkout','--detach',H);
+           const docPath=join(clone,'docs/SRS.md'), reqPath=join(clone,rp), statePath=join(clone,'.repo-guard/projections.json');
+           fs.mkdirSync(resolve(statePath,'..'),{recursive:true});
+           writeFileSync(docPath,authored);writeFileSync(statePath,state([e]));
+           const commit=message=>{git(clone,'add','docs/SRS.md',rp,'.repo-guard/projections.json');git(clone,'-c','user.name=Research','-c','user.email=research@example.invalid','commit','-qm',message);return git(clone,'rev-parse','HEAD');};
+           const build=(base,head,y)=>{writeFileSync(outFile,JSON.stringify({[m.id]:status(y)}));const p=spawnSync(process.execPath,[join(rg,'dist/repo-guard.mjs'),'--repo-root',clone,'build','--base',base,'--head',head,'--outputs',outFile],{cwd:clone,encoding:'utf8'});report('M NATIVE BUILD',{base,baseTree:git(clone,'rev-parse',base+'^{tree}'),head,headTree:git(clone,'rev-parse',head+'^{tree}'),exit:p.status,stdout:p.stdout,stderr:p.stderr});assert.equal(p.status,0);return JSON.parse(p.stdout);};
+           const a=commit('research: one derived status');
+           build(a,a,req);assert.equal(readFileSync(docPath,'utf8'),B);
+           assert.equal(build(a,a,req).idempotent,true);
+           const b=commit('research: materialized status');
+           writeFileSync(reqPath,nextReq);writeFileSync(statePath,state([e2]));
+           const c=commit('research: changed canonical lifecycle');
+           build(b,c,nextReq);assert.equal(readFileSync(docPath,'utf8'),B2);
+           assert.equal(build(b,c,nextReq).idempotent,true);
+           report('M MATERIALIZATION',{exactFirst:sha(B),exactSecond:sha(B2),outsidePreserved:outside(B)===outside(B2),productChanged:false});
+          }finally{rmSync(lab,{recursive:true,force:true});}
+          const duplicate=B+'\n'+status(req)+'\n';
+          assert.equal(check(duplicate,req),false);assert.equal(proj(duplicate,req,[e]).ok,true);
+          report('M EXPLICIT CLAIM KEY',{directCheck:false,projectionOnly:true,reason:'duplicate authored claim is outside managed output; ordinary one-key check detects it'});
+          const legalDelta=paraDelta(B,unrelated), badDelta=paraDelta(B,unsupported);
+          assert.equal(legalDelta.added.length,1);assert.equal(badDelta.added.length,1);
+          report('M C ROLE CONTRAST',{legal:{...legalDelta.added[0],warrant:'pilot predeclared editorial example; KEEP'},unsupported:badDelta.added[0],note:'same structural observations, different declared evidence; generic delta alone cannot distinguish purpose'});
+          // Existing Babel scope/purity queries, deliberately limited to the exact held-out patterns.
+          function purity(s){const ast=babel.parse(s,{sourceType:'module'}),observed=[];traverse(ast,{FunctionDeclaration(p){if(p.node.id?.name!=='validHead')return;for(const stmt of p.get('body.body')){if(!stmt.isExpressionStatement())continue;const exp=stmt.get('expression');let pure=exp.isPure(),reason=pure?'Babel isPure':'not proved pure';if(exp.isCallExpression()&&exp.node.arguments.length===0&&exp.get('callee').isIdentifier()){const b=exp.scope.getBinding(exp.node.callee.name);if(b?.constant&&b.path.isFunctionDeclaration()&&b.path.node.params.length===0){const body=b.path.get('body.body');if(body.length===1&&body[0].isReturnStatement()&&body[0].get('argument').isNumericLiteral()){pure=true;reason='closed zero-argument function returning numeric literal';}}}observed.push({text:s.slice(exp.node.start,exp.node.end),pure,reason});}}});return observed;}
+          for(const k of ['called','discarded','getter','dynamic']){const facts=purity(variants[k]);report('J B PURITY',{case:k,facts});assert.equal(facts.some(x=>x.pure),k==='called'||k==='discarded');}
+          const exactHead=core.split('\n').find(l=>l.startsWith('function validHead(h){'));assert.ok(exactHead);
+          const cb=exactHead.replace('function validHead','function pilotNeeded');
+          const dyn=core.replace(exactHead,cb+'\nconst pilotNeedTable={check:pilotNeeded};\nfunction validHead(h){return pilotNeedTable["check"](h);}');
+          const brokenDyn=dyn.replace(cb,'function pilotNeeded(h){return false;}');
+          const dir=mkdtempSync(join(tmpdir(),'rg873-role-'));
+          try{
+           const runSample=async(s,id)=>{let p=join(dir,id+'.mjs');writeFileSync(p,s);return import(pathToFileURL(p).href);};
+           const original=await runSample(core,'original'), good=await runSample(dyn,'needed'), bad=await runSample(brokenDyn,'broken');
+           assert.equal(good.validHead('A'.repeat(64)),original.validHead('A'.repeat(64)));assert.equal(good.validHead('bad'),false);assert.equal(bad.validHead('A'.repeat(64)),false);
+           assert.throws(()=>original.physicalId('bad'),{code:'INVALID_HEAD'});
+           assert.throws(()=>original.packHead('bad','bad'),{code:'INVALID_HEAD'});
+           report('J C ROLE CONTRAST',{root:'HDBMS-01 canonical IDH64 and address validity, scoped test evidence',guard:'KEEP; remove guard -> invalid head accepted',shared:'ensure has 121 references; two observed negative clients physicalId/packHead',dynamic:'KEEP in tested scenario; broken callback violates validHead positive oracle',calledPure:'REVIEW; no observed useful effect in limited domain',getter:'NOT PURE; observed getter effect'});
+           report('J DYNAMIC BINDING',{binding:bindings(dyn).pilotNeeded,unchangedExports:Object.keys(good).sort().join(',')===Object.keys(original).sort().join(',')});
+          }finally{rmSync(dir,{recursive:true,force:true});}
+          const entrySource=requireH('./examples/cash/entry-source.cjs').entrySource;
+          try{writeFileSync(product,core);const before=entrySource();writeFileSync(product,cleaned);const after=entrySource();assert.equal(after,before);report('J SOURCE AS DATA',{bytes:bytes(before),sha256:sha(before),same:true});}finally{writeFileSync(product,core);}
+          report('PILOTS DELTA PASS',{materialization:'native',roleEvidence:'bounded',production:'unchanged'});
           report('PILOTS FIRST PASS',{markdown:'executed',javascript:'executed',scope:'selected pre-registered controls only; no universal sufficiency, no production approval'});
           JS
