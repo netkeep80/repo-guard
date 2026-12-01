@@ -101,7 +101,7 @@ jobs:
           patterns=['test-707-i3*.mjs','test-707-i4*.mjs','test-707-i5*.mjs','test-707-i7*.mjs','test-798*.mjs','test-799*.mjs','test-800*.mjs']
           tests=[p for pattern in patterns for p in sorted(Path('tests').glob(pattern))]
           assert len(tests)==len(set(tests))==7
-          out=run(['node','--test',*tests],True).decode()
+          out=run(['node','--test','--test-reporter=tap',*tests],True).decode()
           for key,value in [('tests',120),('pass',120),('fail',0),('skipped',0),('cancelled',0)]:
               assert re.search(r'^# '+key+r' '+str(value)+r'\s*$',out,re.M),key
           print('NATIVE REPLAY COMPLETE: 9/9 CLI, 120/120 regression',flush=True)
