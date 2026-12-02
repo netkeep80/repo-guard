@@ -17,3 +17,11 @@ repo-guard build --base <sha> --head <sha> --outputs outputs.json
 ```bash
 repo-guard check --base <40-char-sha> --head <40-char-sha>
 ```
+
+### `review-content`
+
+Read-only advisory отчёт по изменившимся путям точных BASE/HEAD: Markdown и JavaScript, вхождения, UTF-8 диапазоны, изменения, структурные повторы и остаток. Для JS явно укажите независимый --parser-root с закреплённым Acorn 8.19.0 (npm lock); без него JS остаётся UNKNOWN. Парсер из проверяемого репозитория не загружается. .js требует явного package.json type, .mjs — module. Отчёт не изменяет check, не доказывает необходимость и не разрешает удаление.
+
+```bash
+repo-guard review-content --base <sha> --head <sha> --format json --parser-root <trusted-toolchain>
+```

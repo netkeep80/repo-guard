@@ -1,0 +1,371 @@
+// R10 slice 1: observations only. No causal, deletion, or enforcement authority.
+import { createHash } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { isAbsolute, relative, resolve, sep, posix } from "node:path";
+import { acquireLocalSnapshot, resolveCommit } from "./local-compiler.mjs";
+import { runGit } from "./git.mjs";
+import { normalizeSnapshotTransition } from "./snapshot-transition.mjs";
+import { parseMarkdown } from "./markdown-parser.mjs";
+import { listMarkdownSections, readOwnedMarkdownBlock } from "./markdown-structure.mjs";
+import { parseProjectionCheckState } from "./projection-check.mjs";
+import { analyzeProjectionOwnership } from "./projection-ownership.mjs";
+import { decodeUtf8Strict } from "./utils/repository-files.mjs";
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+const ACORN_VERSION = "8.19.0";
+const ACORN_INTEGRITY = "sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==";
+const unknown = (profile, reason) => ({ profile, status: "UNKNOWN", notes: [reason], units: [] });
+const inside = (root, path) => {
+    const r = relative(root, path);
+    return r === "" || (!isAbsolute(r) && r !== ".." && !r.startsWith(".." + sep));
+};
+function loadParser(root, repoRoot) {
+    if (!root)
+        return { status: "UNKNOWN: no explicit --parser-root" };
+    try {
+        const tool = realpathSync(root);
+        const repo = realpathSync(repoRoot);
+        const files = ["package-lock.json", "node_modules/acorn/package.json", "node_modules/acorn/dist/acorn.js"].map(p => realpathSync(resolve(tool, p)));
+        if (inside(repo, tool) || files.some(p => inside(repo, p) || !inside(tool, p)))
+            return { status: "UNKNOWN: parser toolchain must be outside reviewed repository" };
+        const lock = JSON.parse(readFileSync(files[0], "utf8"));
+        const pkg = JSON.parse(readFileSync(files[1], "utf8"));
+        const pin = lock.packages?.["node_modules/acorn"];
+        if (pin?.version !== ACORN_VERSION || pin?.integrity !== ACORN_INTEGRITY || pkg.version !== ACORN_VERSION)
+            return { status: "UNKNOWN: incorrect Acorn pin" };
+        const acorn = createRequire(import.meta.url)(files[2]);
+        if (acorn.version !== ACORN_VERSION || typeof acorn.parse !== "function")
+            return { status: "UNKNOWN: incorrect Acorn runtime" };
+        return { acorn, status: "Acorn " + ACORN_VERSION };
+    }
+    catch {
+        return { status: "UNKNOWN: parser toolchain unavailable" };
+    }
+}
+// Parser coordinates are UTF-16. Only scalar boundaries are legal UTF-8 endpoints.
+function byteOffsets(source) {
+    const map = new Map([[0, 0]]);
+    let index = 0, bytes = 0;
+    for (const scalar of source) {
+        index += scalar.length;
+        bytes += Buffer.byteLength(scalar);
+        map.set(index, bytes);
+    }
+    return map;
+}
+function byteRange(offsets, r) {
+    const start = offsets.get(r.start), end = offsets.get(r.end);
+    if (start === undefined || end === undefined || start > end)
+        throw new Error("invalid UTF-8 range from observer");
+    return { start, end };
+}
+function unionResidual(bytes, units) {
+    const sorted = [...units].sort((a, b) => a.start - b.start || a.end - b.end);
+    const residual = [];
+    let end = 0;
+    const gap = (start, stop) => residual.push({ start, end: stop, sha256: hash(bytes.subarray(start, stop)) });
+    for (const r of sorted) {
+        if (r.start < 0 || r.end > bytes.length || r.start > r.end)
+            throw new Error("observer range outside blob");
+        if (r.start > end)
+            gap(end, r.start);
+        end = Math.max(end, r.end);
+    }
+    if (end < bytes.length)
+        gap(end, bytes.length);
+    const residualBytes = residual.reduce((n, r) => n + r.end - r.start, 0);
+    return { residual, residualBytes, analyzedBytes: bytes.length - residualBytes };
+}
+function markdown(source) {
+    const parsed = parseMarkdown(source);
+    const units = [], notes = parsed.errors.map(x => x.message);
+    const lines = [...source.matchAll(/[^\n]*\n|[^\n]+$/g)].map((m, i) => ({ line: i + 1, start: m.index, end: m.index + m[0].length, text: m[0] }));
+    const headings = new Map(parsed.headings.map(h => [h.line, h]));
+    const fences = new Map(parsed.codeBlocks.map(f => [f.startLine, f]));
+    const prose = new Set(parsed.proseLines.map(l => l.line));
+    let anchors = new Map();
+    try {
+        anchors = new Map(listMarkdownSections(source).filter(s => s.anchorId !== null).map(s => [s.diagnosticLine, s.anchorId]));
+    }
+    catch {
+        notes.push("MDDB anchor resolution incomplete");
+    }
+    const parents = [];
+    const add = (kind, name, start, end) => units.push({ kind, name, parents: parents.map(x => x.label), start, end, structure: JSON.stringify([kind, source.slice(start, end)]) });
+    for (let i = 0; i < lines.length; i++) {
+        const l = lines[i], heading = headings.get(l.line), fence = fences.get(l.line);
+        if (heading) {
+            while (parents.length && parents.at(-1).level >= heading.level)
+                parents.pop();
+            const label = anchors.get(l.line) ?? heading.text;
+            add("heading", label, l.start, l.end);
+            parents.push({ level: heading.level, label });
+        }
+        else if (fence) {
+            const last = lines[fence.endLine - 1];
+            add("fence", null, l.start, last.end);
+            i = fence.endLine - 1;
+        }
+        else if (prose.has(l.line) && l.text.trim() && !(l.line === 1 && source.startsWith("\ufeff"))) {
+            let j = i;
+            while (j + 1 < lines.length && prose.has(lines[j + 1].line) && lines[j + 1].text.trim() && !headings.has(lines[j + 1].line))
+                j++;
+            add("paragraph", null, l.start, lines[j].end);
+            i = j;
+        }
+    }
+    if (source.startsWith("\ufeff"))
+        notes.push("BOM-leading line left in residual");
+    return { profile: "markdown-v1", status: notes.length ? "PARTIAL" : "OBSERVED", notes, units };
+}
+const isNode = (v) => !!v && typeof v === "object" && typeof v.type === "string" && Number.isInteger(v.start) && Number.isInteger(v.end);
+const ast = (node) => JSON.stringify(node, (key, value) => ["start", "end", "loc", "range"].includes(key) ? undefined : typeof value === "bigint" ? { bigint: String(value) } : value);
+function javascript(source, goal, acorn) {
+    const comments = [], tokens = [];
+    let program;
+    try {
+        program = acorn.parse(source, { ecmaVersion: "latest", sourceType: goal, onComment: comments, onToken: tokens, allowHashBang: true });
+    }
+    catch {
+        return unknown("javascript-" + goal, "Acorn parse failed; source remains residual");
+    }
+    const units = [];
+    const sequence = [...tokens, ...comments].filter(x => x.end > x.start).sort((a, b) => a.start - b.start || a.end - b.end);
+    const fnKinds = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
+    const method = (n) => n.type === "MethodDefinition" || (n.type === "Property" && (n.method || n.kind === "get" || n.kind === "set"));
+    const label = (n) => n?.type === "Identifier" ? n.name : n?.type === "Literal" && typeof n.value === "string" ? n.value : null;
+    function add(n, kind, name, parents, renameNode) {
+        const lexical = sequence.filter(t => t.start >= n.start && t.end <= n.end).map(t => source.slice(t.start, t.end));
+        const structure = JSON.stringify([goal, kind, ast(n), lexical]);
+        // Only named function declaration, with identical body/parameters and non-name tokens.
+        const rename = renameNode?.id?.type === "Identifier" ? JSON.stringify([goal, ast({ ...renameNode, id: null }), sequence.filter(t => t.start >= n.start && t.end <= n.end && !(t.start === renameNode.id.start && t.end === renameNode.id.end)).map(t => source.slice(t.start, t.end))]) : undefined;
+        units.push({ kind, name, parents, start: n.start, end: n.end, structure, ...(rename ? { rename } : {}) });
+    }
+    function visit(n, parents, parent, edge) {
+        let next = parents;
+        const wrapped = parent && method(parent) && edge === "value";
+        if (method(n)) {
+            const name = n.computed ? null : label(n.key);
+            add(n, "method", name, parents);
+            next = [...parents, "method:" + (name ?? "(anonymous)")];
+        }
+        else if (fnKinds.has(n.type) && !wrapped) {
+            const name = label(n.id) ?? (parent?.type === "VariableDeclarator" && edge === "init" ? label(parent.id) : null);
+            add(n, n.type, name, parents, n.type === "FunctionDeclaration" ? n : undefined);
+            next = [...parents, n.type + ":" + (name ?? "(anonymous)")];
+        }
+        else if (n.type === "ClassDeclaration" || n.type === "ClassExpression")
+            next = [...parents, "class:" + (label(n.id) ?? "(anonymous)")];
+        else if (n.type === "BlockStatement" && !(parent && fnKinds.has(parent.type) && edge === "body"))
+            next = [...parents, "block"];
+        if (parent?.type === "Program" && !fnKinds.has(n.type))
+            add(n, "statement", null, parents);
+        for (const [key, value] of Object.entries(n)) {
+            if (isNode(value))
+                visit(value, next, n, key);
+            else if (Array.isArray(value))
+                for (const child of value)
+                    if (isNode(child))
+                        visit(child, next, n, key);
+        }
+    }
+    visit(program, []);
+    for (const c of comments)
+        units.push({ kind: "comment", name: null, parents: [], start: c.start, end: c.end, structure: JSON.stringify([goal, "comment", source.slice(c.start, c.end)]) });
+    return { profile: "javascript-" + goal, status: "OBSERVED", notes: [], units };
+}
+const regular = (e) => e?.type === "blob" && (e.mode === "100644" || e.mode === "100755");
+function goalFor(path, s, entries) {
+    if (path.endsWith(".mjs"))
+        return "module";
+    let dir = posix.dirname(path);
+    while (true) {
+        const p = dir === "." ? "package.json" : dir + "/package.json";
+        if (entries.has(p)) {
+            if (!regular(entries.get(p)))
+                return null;
+            const b = s.readBytes(p);
+            if (!b)
+                return null;
+            try {
+                const t = JSON.parse(decodeUtf8Strict(b));
+                return t.type === "module" ? "module" : t.type === "commonjs" ? "script" : null;
+            }
+            catch {
+                return null;
+            }
+        }
+        if (dir === ".")
+            return null;
+        dir = posix.dirname(dir);
+    }
+}
+function projectionReader(s, entries) {
+    const path = ".repo-guard/projections.json";
+    const read = (p) => regular(entries.get(p)) ? s.readBytes(p) : null;
+    try {
+        if (!entries.has(path))
+            return { status: "no declared projection", models: [] };
+        if (!regular(entries.get(path)))
+            throw Error("nonregular projection declaration");
+        const state = parseProjectionCheckState(read(path));
+        const live = state.entries.filter(x => x.state === "live"), retained = state.entries.filter(x => x.state === "retained");
+        const ownership = analyzeProjectionOwnership({ live: live.map(x => x.model), retained: retained.map(x => x.model), readHead: read });
+        return { status: ownership.ok ? "declared intervals; not acceptance or freshness" : "UNKNOWN: projection ownership conflict", models: ownership.ok ? [...live, ...retained] : [] };
+    }
+    catch {
+        return { status: "UNKNOWN: invalid projection declaration", models: [] };
+    }
+}
+function groups(items, key) {
+    const map = new Map();
+    for (const item of items) {
+        const k = key(item);
+        if (k !== null) {
+            const a = map.get(k) ?? [];
+            a.push(item);
+            map.set(k, a);
+        }
+    }
+    return map;
+}
+function differences(base, head) {
+    const b = new Set(base), h = new Set(head), deltas = [];
+    const match = (key, hint) => {
+        const a = groups(b, key), z = groups(h, key);
+        for (const [k, left] of a) {
+            const right = z.get(k);
+            if (left.length !== 1 || right?.length !== 1)
+                continue;
+            const x = left[0], y = right[0];
+            b.delete(x);
+            h.delete(y);
+            const kind = hint ?? (x.structure !== y.structure ? "modify" : x.unit.bytesHash !== y.unit.bytesHash ? "format" : "same");
+            if (kind !== "same")
+                deltas.push({ kind, base: x.unit.id, head: y.unit.id, tentative: !!hint || kind === "modify", byteChanged: x.unit.bytesHash !== y.unit.bytesHash, semantic: "UNKNOWN" });
+        }
+    };
+    const ctx = (x) => [x.path, x.unit.kind, x.unit.parents];
+    match(x => x.unit.name !== null ? JSON.stringify([...ctx(x), x.unit.name]) : null);
+    match(x => JSON.stringify([...ctx(x), x.structure]));
+    match(x => x.rename ? JSON.stringify([...ctx(x), x.rename]) : null, "rename");
+    match(x => x.structure, "move");
+    const a = groups(b, x => x.structure), z = groups(h, x => x.structure);
+    for (const x of b)
+        deltas.push({ kind: "delete", base: x.unit.id, head: null, ambiguous: (z.get(x.structure)?.length ?? 0) > 0, semantic: "UNKNOWN" });
+    for (const y of h)
+        deltas.push({ kind: "add", base: null, head: y.unit.id, ambiguous: (a.get(y.structure)?.length ?? 0) > 0, semantic: "UNKNOWN" });
+    return deltas;
+}
+function duplicates(base, head) {
+    // Hash is an index, not equality or occurrence identity.
+    const key = (x) => x.unit.kind === "statement" || x.unit.kind === "comment" ? null : JSON.stringify([x.unit.structureHash, x.structure]);
+    const b = groups(base, key), h = groups(head, key), out = [];
+    for (const [k, list] of h) {
+        const old = b.get(k) ?? [];
+        if (list.length > 1 && list.length > old.length)
+            out.push({ structureHash: list[0].unit.structureHash, base: old.map(x => x.unit.id), head: list.map(x => x.unit.id), meaning: "structural repeat; necessity UNKNOWN" });
+    }
+    return out;
+}
+export function reviewContent(baseInput, headInput, parser) {
+    const { base, head } = normalizeSnapshotTransition(baseInput.repository, baseInput, headInput);
+    const before = new Map(base.entries.map(e => [e.path, e])), after = new Map(head.entries.map(e => [e.path, e]));
+    const p0 = projectionReader(base, before), p1 = projectionReader(head, after);
+    const cache = new Map(), bItems = [], hItems = [];
+    function side(s, e, entries, projection, items) {
+        if (e.type === "commit")
+            return { mode: e.mode, blob: e.object, bytes: null, profile: "gitlink", status: "UNKNOWN", notes: ["gitlink has no blob bytes"], units: [], analyzedBytes: 0, residualBytes: null, residual: [], generatedRegions: [], ownership: projection.status };
+        const bytes = Buffer.from(s.readBytes(e.path));
+        let source, observation;
+        let profile = regular(e) ? (/\.(?:md|markdown)$/i.test(e.path) ? "markdown" : /\.(?:js|mjs)$/.test(e.path) ? "javascript" : "unsupported") : "nonregular";
+        if (profile === "markdown" || profile === "javascript")
+            try {
+                source = decodeUtf8Strict(bytes);
+            }
+            catch { }
+        const goal = profile === "javascript" ? goalFor(e.path, s, entries) : null;
+        const key = JSON.stringify([e.object, profile, goal, parser.status]);
+        let obs = cache.get(key);
+        if (!obs) {
+            if (source === undefined)
+                obs = unknown(profile, profile === "markdown" || profile === "javascript" ? "invalid UTF-8" : "unsupported source format or mode");
+            else if (profile === "markdown")
+                obs = markdown(source);
+            else if (!goal)
+                obs = unknown(profile, "unknown module/script goal");
+            else if (!parser.acorn)
+                obs = unknown(profile, parser.status);
+            else
+                obs = javascript(source, goal, parser.acorn);
+            cache.set(key, obs);
+        }
+        observation = obs;
+        const offsets = source === undefined ? new Map() : byteOffsets(source);
+        const units = observation.units.map((raw, i) => {
+            const r = byteRange(offsets, raw);
+            if (!bytes.subarray(r.start, r.end).equals(Buffer.from(source.slice(raw.start, raw.end))))
+                throw Error("UTF-8 slice mismatch");
+            const unit = { ...r, id: hash(JSON.stringify([s.revision, e.path, e.object, raw.kind, raw.parents, r.start, r.end, i])), kind: raw.kind, name: raw.name, parents: raw.parents, structureHash: hash(raw.structure), bytesHash: hash(bytes.subarray(r.start, r.end)) };
+            items.push({ unit, path: e.path, structure: raw.structure, rename: raw.rename });
+            return unit;
+        });
+        const generatedRegions = [];
+        let ownership = projection.status;
+        for (const record of projection.models.filter(x => x.model.target.path === e.path)) {
+            const target = record.model.target;
+            if (target.ownership === "generated")
+                generatedRegions.push({ start: 0, end: bytes.length, projectionId: record.model.id, state: record.state });
+            else if (target.locator?.kind === "markdown_owned_block" && source !== undefined) {
+                const l = target.locator;
+                const block = readOwnedMarkdownBlock(source, { blockId: l.block_id, beginMarker: l.begin_marker, endMarker: l.end_marker });
+                if (block)
+                    generatedRegions.push({ ...byteRange(offsets, block), projectionId: record.model.id, state: record.state });
+                else
+                    ownership = "UNKNOWN: declared block not observed";
+            }
+        }
+        return { mode: e.mode, blob: e.object, bytes: bytes.length, profile: observation.profile, status: observation.status, notes: observation.notes, units, ...unionResidual(bytes, units), generatedRegions, ownership };
+    }
+    const files = [];
+    const uncertain = new Set();
+    for (const path of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+        const b = before.get(path), h = after.get(path);
+        if (b && h && b.mode === h.mode && b.object === h.object)
+            continue;
+        const left = b ? side(base, b, before, p0, bItems) : null, right = h ? side(head, h, after, p1, hItems) : null;
+        if (left && right && (left.status === "UNKNOWN" || right.status === "UNKNOWN" || left.profile !== right.profile || left.status === "PARTIAL" || right.status === "PARTIAL"))
+            uncertain.add(path);
+        files.push({ path, kind: !b ? "add" : !h ? "delete" : b.mode !== h.mode ? "mode_change" : "modify", base: left, head: right, semantic: "UNKNOWN" });
+    }
+    const deltas = differences(bItems.filter(x => !uncertain.has(x.path)), hItems.filter(x => !uncertain.has(x.path)));
+    for (const path of uncertain)
+        deltas.push({ kind: "UNKNOWN", path, reason: "partial or incompatible structural observations", semantic: "UNKNOWN" });
+    return { format: "repo-guard/content-review-v1", observer: "content-review-v1", repository: base.repository, base: base.revision, head: head.revision, baseTree: base.treeIdentity, headTree: head.treeIdentity, parser: parser.status, scope: "affected paths only; declared structural grammar; no semantic necessity or deletion authority", files, deltas, duplicates: duplicates(bItems, hItems) };
+}
+export function runContentReview(roots, args) {
+    const option = (name) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
+    const b = option("--base"), h = option("--head"), format = option("--format") ?? "text";
+    if (!b || !h)
+        throw Error("review-content requires --base and --head");
+    if (format !== "text" && format !== "json")
+        throw Error("unsupported review-content format");
+    const root = runGit(["rev-parse", "--show-toplevel"], { cwd: roots.repoRoot }).trim();
+    const base = resolveCommit(root, b), head = resolveCommit(root, h), repository = "local/repository";
+    const parser = loadParser(option("--parser-root"), root);
+    const report = reviewContent(acquireLocalSnapshot(root, repository, base), acquireLocalSnapshot(root, repository, head), parser);
+    if (format === "json")
+        console.log(JSON.stringify(report, null, 2));
+    else {
+        const { files, deltas, duplicates, ...header } = report;
+        console.log("RepoGuard content review " + JSON.stringify(header));
+        for (const file of files)
+            console.log("FILE " + JSON.stringify(file));
+        for (const delta of deltas)
+            console.log("DELTA " + JSON.stringify(delta));
+        for (const duplicate of duplicates)
+            console.log("REPEAT " + JSON.stringify(duplicate));
+        console.log("Observed changed paths: " + files.length + "; deltas: " + deltas.length + "; repeat groups: " + duplicates.length);
+    }
+    return 0;
+}

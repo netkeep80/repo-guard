@@ -43,12 +43,12 @@
           {
             "source_id": "cli-runtime",
             "algorithm": "sha256",
-            "digest": "b4a217f2c609b9afb255bc8198dd612c0188a95fe775e32f1d80f09f71b164c8"
+            "digest": "80a9123e054d73d3f5d089718376a36cc4ea8f706412bf6003bb1654471df5f3"
           },
           {
             "source_id": "document-model",
             "algorithm": "sha256",
-            "digest": "49b2eef4da5737e1396e8045e0411508f9649cff3cf1da887c3a914427bb8e8c"
+            "digest": "4c194da96c6f4552fab67461a6b07dddddbd5760599de7d94fc54c3fba24055e"
           },
           {
             "source_id": "renderer",
@@ -63,7 +63,7 @@
         "configuration_digest": "4154f12d05c5a4233242972730be541ec2e280c493bf41bd7a9d56725c5586e1",
         "output_identity": {
           "algorithm": "sha256",
-          "digest": "fd32624e0f8711a4c1333c89aa5c52cf28d3689a4b0d0f2f0fbd5bc988ff9bb4"
+          "digest": "cd6c2a69c06827a3a6d9a3a76c69eec3193843c3750f71541d3ce08fcfe21bf0"
         },
         "evidence": []
       },
@@ -195,12 +195,12 @@
           {
             "source_id": "cli-runtime",
             "algorithm": "sha256",
-            "digest": "b4a217f2c609b9afb255bc8198dd612c0188a95fe775e32f1d80f09f71b164c8"
+            "digest": "80a9123e054d73d3f5d089718376a36cc4ea8f706412bf6003bb1654471df5f3"
           },
           {
             "source_id": "document-model",
             "algorithm": "sha256",
-            "digest": "49b2eef4da5737e1396e8045e0411508f9649cff3cf1da887c3a914427bb8e8c"
+            "digest": "4c194da96c6f4552fab67461a6b07dddddbd5760599de7d94fc54c3fba24055e"
           },
           {
             "source_id": "renderer",
@@ -260,7 +260,7 @@
         "configuration_digest": "4154f12d05c5a4233242972730be541ec2e280c493bf41bd7a9d56725c5586e1",
         "output_identity": {
           "algorithm": "sha256",
-          "digest": "ab7011fefe7b26e51d937745b6bcb034b39a3635fafa3eaa44fe6638f27f8221"
+          "digest": "c95d1766412caf2802a809b6a7fddedca3c9059f5453538b43a9448bea416698"
         },
         "evidence": []
       },
