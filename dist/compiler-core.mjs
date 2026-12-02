@@ -10,7 +10,8 @@ function structuralRoots(native) {
         .filter(item => !item.relations.some(relation => relation.predicate === "derives_from"))
         .map(item => item.semantic);
 }
-export function evaluateCompiler(input) {
+// Share exact native state with the optional advisory report; check retains its old result.
+export function inspectCompiler(input) {
     const diagnostics = [];
     const structural = normalizeSnapshotTransition(input.repository, input.base, input.head);
     const baseSnapshot = structural.base;
@@ -175,7 +176,7 @@ export function evaluateCompiler(input) {
     diagnostics.sort((a, b) => a.code.localeCompare(b.code, "en") ||
         a.subject.localeCompare(b.subject, "en") ||
         (a.detail || "").localeCompare(b.detail || "", "en"));
-    return {
+    const report = {
         format: "repo-guard/local-compiler-v1",
         repository: input.repository,
         base: baseSnapshot.revision,
@@ -206,4 +207,8 @@ export function evaluateCompiler(input) {
         diagnostics,
         ...(projectionReport.present ? { projections: projectionReport } : {}),
     };
+    return { report, structural, before, after };
+}
+export function evaluateCompiler(input) {
+    return inspectCompiler(input).report;
 }
