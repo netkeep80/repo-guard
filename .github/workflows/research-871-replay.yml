@@ -1,22 +1,22 @@
-name: Research 874 final integral parity and minimization
+name: Research 877 summary exact native verification
 on:
   push:
     branches: [research/871-native-replay]
 permissions:
   contents: read
 jobs:
-  compare:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 74db97791e6da8a75287164f0d0b41579108f114
+          ref: c2a5321f556b14a86c3ba5f0ca0e74a1a29fd92c
           path: old
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          ref: 2c5f10242d0762a1924633d21847d362d1ea5b90
+          ref: 969f5041cc9c913e50200a026a6655ec6780f2a1
           path: rg
           persist-credentials: false
       - uses: actions/setup-node@v6
@@ -24,187 +24,94 @@ jobs:
           node-version: "24"
       - name: Exact toolchains and frozen consumer objects
         run: |
-          npm ci --ignore-scripts --no-audit --no-fund --prefix old
           npm ci --ignore-scripts --no-audit --no-fund --prefix rg
-          mkdir -p repos/anum_docs
-          git -C repos/anum_docs init -q
-          git -C repos/anum_docs fetch --no-tags --depth=1 https://github.com/netkeep80/anum_docs.git 696ee37f5320b76912c22bcad9d55c5da8ca3eb4 9cd05cd41d897aa8dca1cb50e2abb17e11bf0abf 133c1d3cf4cc4086c925592b4c7fbc83f8ddf25d 12d300add3eab133679675ba5f491e13794d8a9f
-          mkdir -p repos/fgm-platform
-          git -C repos/fgm-platform init -q
-          git -C repos/fgm-platform fetch --no-tags --depth=1 https://github.com/netkeep80/fgm-platform.git f803cbef8ddff08455ffe6754175269b7a543779 c93507c0ac28b35ccb306c34f5624e1e4fa409a5 52e6cc110ed625c16f554a1f3c6e64fc4d6e3080 7256564d3ab57b692945ca6862009b27698c4625 495ebf1a28d8563a0fd6681aadb2cc77d76cb696 4c46d0f3aa2176a8d63448c01df55614ce169956 f7750290cbcaf8a565ab32ccdc6bf5f24d0d24e5 bebbc645edc52fe64c186c23e8a6fb593003e66b d8e46463f282109f0ff15ee9fef71b192d49600f 1c2b65e5ed678af5fed0a33eef84d3efe56e5ce5 59f11fc44078c66759b77e7dcdc7809df3ba60f3 dbec46a06a89cfa62c9baa0e581c6ae66e12ff8d
-          mkdir -p repos/html_rvm
-          git -C repos/html_rvm init -q
-          git -C repos/html_rvm fetch --no-tags --depth=1 https://github.com/netkeep80/html_rvm.git a6b263cf034f25ee668712dec4bcb4d73059b7aa 0252654872e77b43b314d26e5d8d1af1487e89c6 61c53c0eb5f7bfa52a547d299814c6a7810803f6 404874dffb79172812866781c6e23e969e5a8ac7 df5d463afd45736ee83eab97840ee75c1b104035
-          mkdir -p repos/FractalGalaxy
-          git -C repos/FractalGalaxy init -q
-          git -C repos/FractalGalaxy fetch --no-tags --depth=1 https://github.com/netkeep80/FractalGalaxy.git e4de8bdedb3cae06ddce7698b83502839c003585 b8cd2fe6b4a3f4ef692d6d6887ffa50cb1497f32
-          mkdir -p repos/html_dbms
-          git -C repos/html_dbms init -q
-          git -C repos/html_dbms fetch --no-tags --depth=1 https://github.com/netkeep80/html_dbms.git 5c624bb45e9affacf70ccc9edc0163af0898776f ad94921da229954b43558e9fc4c503b57593fcb4 782af5aba8baf8bcf95c3ab742052bf0b454a24a acda8c9094ebe44a21d4a79b5758ca33d04b4ff4 99c1ffed315e129c2e9c2b20c368c20ec1120d40 bd9a80f60adf665264775173a95359c165c4400d 5fb28393ab1425ab7bffa34254f6994ec799f924
-      - name: Compare old and candidate CLI full reports and exit status
+          cmp old/package-lock.json rg/package-lock.json
+          ln -s "$PWD/rg/node_modules" old/node_modules
+          mkdir consumer
+          git -C consumer init -q
+          git -C consumer fetch --no-tags --depth=1 https://github.com/netkeep80/html_dbms.git 151d2dcf34e82fb44df25088ef617d96f3424939 20be817a60af1f282fb14b07267b137df4426160
+          git -C consumer checkout --detach 20be817a60af1f282fb14b07267b137df4426160
+          test "$(git -C consumer rev-parse 151d2dcf34e82fb44df25088ef617d96f3424939^{tree})" = 313241af48542ba65ba95fad08e2b2ba2cdb1b38
+          test "$(git -C consumer rev-parse HEAD^{tree})" = f7822663176718cdb10c88943ed60c70deaf8962
+          cmp old/dist/content-review.mjs rg/dist/content-review.mjs
+      - name: RED on old dist
+        working-directory: rg
         run: |
+          set +e
+          node --test --test-name-pattern='#877' --test-reporter=tap tests/test-874-review-content.mjs > "$RUNNER_TEMP/red.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/red.log"
+          test "$rc" = 1
+          test "$(grep -c 'unsupported review-content format' "$RUNNER_TEMP/red.log")" -ge 2
+          grep -q '^# fail 2$' "$RUNNER_TEMP/red.log"
+      - name: Native build and existing docs projection
+        working-directory: rg
+        run: |
+          npm run build
           node --input-type=module - <<'JS'
-          import assert from 'node:assert/strict';
-          import {execFileSync,spawnSync} from 'node:child_process';
-          import {resolve,join} from 'node:path';
-          import {openSync,closeSync,readFileSync} from 'node:fs';
-          import {createHash} from 'node:crypto';
-          import {performance} from 'node:perf_hooks';
-          const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:64*1024*1024}).trim();
-          const sha=x=>createHash('sha256').update(x).digest('hex');
-          const old=resolve('old'),rg=resolve('rg');
-          assert.equal(git(old,'rev-parse','HEAD'),'74db97791e6da8a75287164f0d0b41579108f114');
-          assert.equal(git(old,'rev-parse','HEAD^{tree}'),'b5b4f2f2d38685bbc992861de8d021cacf958692');
-          assert.equal(git(rg,'rev-parse','HEAD'),'2c5f10242d0762a1924633d21847d362d1ea5b90');
-          assert.equal(git(rg,'rev-parse','HEAD^{tree}'),'ee454dd6666bf811be27724f6f9258e08461764e');
-          const pairs=[["anum_docs","2308","696ee37f5320b76912c22bcad9d55c5da8ca3eb4","9cd05cd41d897aa8dca1cb50e2abb17e11bf0abf",false,"cd2f28a707cc0b61ee80ea645f42884af0651919","7c1fe2da447ae574e0a73de9e854dc639e3156ce"],["anum_docs","S37","133c1d3cf4cc4086c925592b4c7fbc83f8ddf25d","133c1d3cf4cc4086c925592b4c7fbc83f8ddf25d",true,"1ba96918610801642064157073022a22264d3998","1ba96918610801642064157073022a22264d3998"],["anum_docs","cleanup","133c1d3cf4cc4086c925592b4c7fbc83f8ddf25d","12d300add3eab133679675ba5f491e13794d8a9f",true,"1ba96918610801642064157073022a22264d3998","0d0aec76b429a096b25a4ce6440431c4508a1b6a"],["fgm-platform","bootstrap","f803cbef8ddff08455ffe6754175269b7a543779","c93507c0ac28b35ccb306c34f5624e1e4fa409a5",false,"188ddd4c79e3318f6d2addb87b07d2bc8fbe7a03","3f1ac9380e11750bbe2db748957787ef3e8ff47f"],["fgm-platform","normal","52e6cc110ed625c16f554a1f3c6e64fc4d6e3080","7256564d3ab57b692945ca6862009b27698c4625",true,"3f1ac9380e11750bbe2db748957787ef3e8ff47f","a4ecfb47862b916b40e48f305e684d961f1a29f1"],["fgm-platform","migration","495ebf1a28d8563a0fd6681aadb2cc77d76cb696","4c46d0f3aa2176a8d63448c01df55614ce169956",true,"de224a85b0957ca1de1e26d593a3c1ee099f85e2","e0f16e7dcbbb66f713f9e3a529291e2e632f78bb"],["fgm-platform","retirement","f7750290cbcaf8a565ab32ccdc6bf5f24d0d24e5","bebbc645edc52fe64c186c23e8a6fb593003e66b",true,"d615b423819c5cb722fadc32f3f7569f67d3e097","319894608871f70c5c11ea3804d24df892ffc280"],["fgm-platform","cutover","d8e46463f282109f0ff15ee9fef71b192d49600f","1c2b65e5ed678af5fed0a33eef84d3efe56e5ce5",true,"b657a0b7a40d19f95b0b3ea783d86d545716eec2","e568eb845b5725ae2dd3f3934f16337666a7932b"],["fgm-platform","research","59f11fc44078c66759b77e7dcdc7809df3ba60f3","dbec46a06a89cfa62c9baa0e581c6ae66e12ff8d",true,"f4aa18098ade371bf427ae2612edd84e15878ea6","632d45353c7cbc68c1e7d625894bcdb9a03620d4"],["html_rvm","normalization","a6b263cf034f25ee668712dec4bcb4d73059b7aa","0252654872e77b43b314d26e5d8d1af1487e89c6",true,"d58997e2dff9547f6913b481e19615dd4d4abe74","958419d16920097ef6152d5904a26916a35dd6e2"],["html_rvm","lost-semantic-edge","61c53c0eb5f7bfa52a547d299814c6a7810803f6","404874dffb79172812866781c6e23e969e5a8ac7",true,"958419d16920097ef6152d5904a26916a35dd6e2","00f59cc68f6296bf3d877dc75d3db1e84f039d7f"],["html_rvm","authority-correction","61c53c0eb5f7bfa52a547d299814c6a7810803f6","df5d463afd45736ee83eab97840ee75c1b104035",true,"958419d16920097ef6152d5904a26916a35dd6e2","21c7d5434800d6d1718eac6b1a320be781e88a29"],["FractalGalaxy","beneficial-growth","e4de8bdedb3cae06ddce7698b83502839c003585","b8cd2fe6b4a3f4ef692d6d6887ffa50cb1497f32",true,"116c3b5d52f0686caa88a9bf28553cd599bc1670","12db8d31e866c56cda37221b580774bd80abad5d"],["html_dbms","baseline","5c624bb45e9affacf70ccc9edc0163af0898776f","5c624bb45e9affacf70ccc9edc0163af0898776f",true,"94a53c16d73ef8e02e34121a65805ec85ca08560","94a53c16d73ef8e02e34121a65805ec85ca08560"],["html_dbms","R1","5c624bb45e9affacf70ccc9edc0163af0898776f","ad94921da229954b43558e9fc4c503b57593fcb4",true,"94a53c16d73ef8e02e34121a65805ec85ca08560","b2abf3334bf8bfa60f5df816b5b63b9d2c270a30"],["html_dbms","R2-00","ad94921da229954b43558e9fc4c503b57593fcb4","782af5aba8baf8bcf95c3ab742052bf0b454a24a",true,"b2abf3334bf8bfa60f5df816b5b63b9d2c270a30","6935dcce058333c2207219ad302a5f25b6e1bc99"],["html_dbms","O2","acda8c9094ebe44a21d4a79b5758ca33d04b4ff4","99c1ffed315e129c2e9c2b20c368c20ec1120d40",true,"8c66a93cfebd831ebb56d6dac79199dd40d6ff95","84d5404a93c2773fd46b929ec882223ce7c3c4f5"],["html_dbms","UI-repair","bd9a80f60adf665264775173a95359c165c4400d","5fb28393ab1425ab7bffa34254f6994ec799f924",true,"b98cfe1941ef9f1523d136327b8b4861f3b884bf","e8e34f55e4a6834cf9158f795588b23aa2d1fd44"]];
-          const rows=[];
-          for(const [repo,caseId,b,h,expected,bt,ht] of pairs){
-            const cwd=resolve('repos',repo);
-            assert.equal(git(cwd,'rev-parse',b+'^{tree}'),bt);assert.equal(git(cwd,'rev-parse',h+'^{tree}'),ht);
-            const invoke=tool=>{const t=performance.now(),out=join(process.env.RUNNER_TEMP,'check-output.json'),fd=openSync(out,'w');let p;try{p=spawnSync(process.execPath,[join(tool,'dist/repo-guard.mjs'),'--repo-root',cwd,'check','--base',b,'--head',h,'--format','json'],{cwd,encoding:'utf8',stdio:['ignore',fd,'pipe']});}finally{closeSync(fd)}assert.ifError(p.error);assert.equal(p.stderr,'');const raw=readFileSync(out);return {status:p.status,report:JSON.parse(raw.toString('utf8')),digest:sha(raw),ms:performance.now()-t};};
-            const a=invoke(old),c=invoke(rg);
-            const exact=a.status===c.status&&a.digest===c.digest;
-            const row={repo,caseId,base:b,baseTree:bt,head:h,headTree:ht,expected,oldExit:a.status,newExit:c.status,oldDigest:a.digest,newDigest:c.digest,oldMs:a.ms,newMs:c.ms,oldOk:a.report.ok,newOk:c.report.ok,j1:c.report.j1,j2:c.report.j2,changed:c.report.j3.changed,diagnostics:c.report.diagnostics.length,exact};
-            console.log('INTEGRAL_PAIR '+JSON.stringify(row));rows.push(row);
-            assert.equal(a.status,expected?0:1);assert.equal(c.status,a.status);assert.deepEqual(c.report,a.report,caseId);assert.ok(exact,caseId);
-          }
-          console.log('INTEGRAL_PARITY '+JSON.stringify({pairs:rows.length,exact:rows.filter(r=>r.exact).length,green:rows.filter(r=>r.newExit===0).length,red:rows.filter(r=>r.newExit===1).length,oldMs:rows.reduce((n,r)=>n+r.oldMs,0),newMs:rows.reduce((n,r)=>n+r.newMs,0)}));
+          import {renderDocumentation,expectedProjectionState,verifyDocumentation} from './scripts/self-host-docs.mjs';
+          import {writeFileSync} from 'node:fs';
+          const outputs=renderDocumentation();
+          writeFileSync('README.md',outputs['repo-guard.docs.readme']);
+          writeFileSync('docs/cli-reference.md',outputs['repo-guard.docs.cli-reference']);
+          writeFileSync('.repo-guard/projections.json',JSON.stringify(expectedProjectionState(),null,2)+'\n');
+          if(!verifyDocumentation())throw Error('documentation not current');
           JS
-
-  cost:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: 2c5f10242d0762a1924633d21847d362d1ea5b90
-          path: rg
-          persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          ref: 4564944b0e1620c50476b67f29ae9d5b1612d799
-          path: first
-          persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          repository: netkeep80/html_dbms
-          ref: 5c624bb45e9affacf70ccc9edc0163af0898776f
-          path: consumer
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-      - name: Exact toolchain and setup cost
+          node --test --test-reporter=tap tests/test-874-review-content.mjs
+      - name: Exact consumer baseline, summary and installed package
         run: |
-          /usr/bin/time -f 'SETUP wall_s=%e maxRSS_KiB=%M' npm ci --ignore-scripts --no-audit --no-fund --prefix rg
-          cmp first/package-lock.json rg/package-lock.json
-          ln -s "$PWD/rg/node_modules" first/node_modules
-          du -sk rg/node_modules/acorn
-          wc -c rg/package-lock.json
           cd rg
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
-          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/installed" "$RUNNER_TEMP/repo-guard-6.0.1.tgz"
-      - name: Practical review, bounded controls and paired compute cost
-        run: |
+          cd ..
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/installed" "$RUNNER_TEMP/repo-guard-6.1.0.tgz"
           node --input-type=module - <<'JS'
           import assert from 'node:assert/strict';
-          import {execFileSync,spawnSync} from 'node:child_process';
-          import {mkdirSync,writeFileSync,readFileSync,openSync,closeSync,statSync} from 'node:fs';
+          import {spawnSync,execFileSync} from 'node:child_process';
           import {resolve,join} from 'node:path';
-          import {performance} from 'node:perf_hooks';
           import {createHash} from 'node:crypto';
-          import {createRequire} from 'node:module';
-          import {pathToFileURL} from 'node:url';
-          const rg=resolve('rg'),first=resolve('first'),consumer=resolve('consumer'),tmp=process.env.RUNNER_TEMP;
-          const require=createRequire(join(rg,'package.json')),acorn=require('acorn'),yaml=require('yaml');
-          const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:64*1024*1024}).trim();
-          const gitRaw=(cwd,...args)=>execFileSync('git',args,{cwd,maxBuffer:64*1024*1024});
-          const out=(key,x)=>console.log(key,JSON.stringify(x));
-          for(const [d,sha,tree] of [[rg,'2c5f10242d0762a1924633d21847d362d1ea5b90','ee454dd6666bf811be27724f6f9258e08461764e'],[first,'4564944b0e1620c50476b67f29ae9d5b1612d799','6d57db0107d36ee1608441e040b42a09f85f21fc']]){assert.equal(git(d,'rev-parse','HEAD'),sha);assert.equal(git(d,'rev-parse','HEAD^{tree}'),tree);}
-          assert.equal(acorn.version,'8.19.0');
-          const blob=x=>createHash('sha1').update('blob '+x.length+'\0').update(x).digest('hex');
-          const core=readFileSync(join(consumer,'src/core.js')),doc=readFileSync(join(consumer,'docs/SRS.md'));
-          assert.equal(blob(core),'a34a9946cde1d33adbad18ff3f453495d6966b3c');assert.equal(blob(doc),'34719459db59e50417036a907e5b88807926bcea');
-          const init=name=>{const d=join(tmp,name);mkdirSync(d);git(d,'init','-q');return d;};
-          const put=(d,p,v)=>{mkdirSync(resolve(join(d,p),'..'),{recursive:true});writeFileSync(join(d,p),v);};
-          const commit=(d,msg)=>{git(d,'add','-A');execFileSync('git',['-c','user.name=Review','-c','user.email=review@example.invalid','-c','commit.gpgsign=false','commit','-qm',msg],{cwd:d,env:{...process.env,GIT_AUTHOR_DATE:'2000-01-01T00:00:00Z',GIT_COMMITTER_DATE:'2000-01-01T00:00:00Z'}});return git(d,'rev-parse','HEAD');};
-          const sha=x=>createHash('sha256').update(x).digest('hex');
-          function run(tool,d,b,h,format='json',command='review-content'){
-            const output=join(tmp,'review-output'),metrics=join(tmp,'review-metrics'),fd=openSync(output,'w'),start=performance.now();let p;
-            try{p=spawnSync('/usr/bin/time',['-f','%M','-o',metrics,process.execPath,join(tool,'dist/repo-guard.mjs'),'--repo-root',d,command,'--base',b,'--head',h,'--format',format,...(command==='review-content'?['--parser-root',rg]:[])],{cwd:d,encoding:'utf8',stdio:['ignore',fd,'pipe']});}finally{closeSync(fd);}
-            assert.ifError(p.error);assert.equal(p.stderr,'');assert.equal(p.status,0);
-            const bytes=readFileSync(output);return {raw:bytes.toString('utf8'),bytes:bytes.length,ms:performance.now()-start,rssKiB:Number(readFileSync(metrics,'utf8').trim()),sha:sha(bytes)};
-          }
-          function measured(name,tools,d,b,h){
-            for(const format of ['json','text']){
-              const series=new Map(tools.map(t=>[t,[]]));
-              for(let i=0;i<3;i++)for(const tool of i%2?[...tools].reverse():tools){
-                const r=run(tool,d,b,h,format);series.get(tool).push(r);
-              }
-              if(format==='json'&&tools.length===2)assert.equal(series.get(first)[0].sha,series.get(rg)[0].sha,name+' full JSON');
-              for(const [tool,samples] of series){
-                assert.ok(samples.every(x=>x.sha===samples[0].sha));
-                const r=samples[0],j=format==='json'?JSON.parse(r.raw):null;
-                out('COST',{name,tool:tool.split('/').at(-1),format,base:b,baseTree:git(d,'rev-parse',b+'^{tree}'),head:h,headTree:git(d,'rev-parse',h+'^{tree}'),bytes:r.bytes,ms:samples.map(x=>Math.round(x.ms*10)/10),rssKiB:samples.map(x=>x.rssKiB),signals:j?.deltas.length,groups:j?.grounds?.targets.length,duplicates:j?.duplicates.length,sha:r.sha});
-              }
-            }
-          }
-          const fixture=init('exact-copied-html-dbms');
-          put(fixture,'core.mjs',core);put(fixture,'SRS.md',doc);const b=commit(fixture,'exact source copies; explicit mjs goal');
-          const declaration=core.toString().split('\n').find(l=>l.startsWith('function sameHead('));assert.ok(declaration);
-          put(fixture,'core.mjs',core.toString()+'\nfunction copyScope(){'+declaration+'}\n');
-          put(fixture,'SRS.md',doc.toString()+'\n\nНовый редакционный пример 🧪.\n');const h=commit(fixture,'bounded content change');
-          assert.equal(b,'eda3a2bffe4791278a8c7fb3fe233a317d9411ad');assert.equal(h,'a631fae3da661ccf7c5c221a76518e724da1ffc2');
-          measured('frozen-html-dbms',[first,rg],fixture,b,h);
-          const f=JSON.parse(run(rg,fixture,b,h).raw);assert.equal(f.deltas.length,3);assert.equal(f.duplicates.length,1);
-          const req=(id,normative,relations)=>JSON.stringify({format:'repo-guard/requirement-v1',id,normative,relations,lifecycle:{accepted:false,current:false,published:false}}),link=(predicate,target)=>({predicates:[predicate],target});
-          // Unchanged exact target, independently read typed declarations from both trees.
-          const g=init('retirement-grounds'),target={kind:'document',path:'data.json',pointer:'/stable'},rel=link('implemented_by',target);
-          put(g,'data.json','{"stable":7,"other":8}');put(g,'requirements/A.rg.json',req('A','obligation A',[rel]));put(g,'requirements/B.rg.json',req('B','obligation B',[rel,link('documents',target)]));const gb=commit(g,'two declared grounds');
-          put(g,'requirements/A.rg.json',req('A','obligation A',[]));const gm=commit(g,'one removed');
-          put(g,'requirements/B.rg.json',req('B','obligation B',[link('documents',target)]));const gh=commit(g,'last removed');
-          const manual=rev=>git(g,'ls-tree','-r','--name-only',rev,'requirements').split('\n').map(p=>JSON.parse(gitRaw(g,'show',rev+':'+p))).filter(r=>r.relations.some(x=>x.predicates.includes('implemented_by')&&JSON.stringify(x.target)===JSON.stringify(target))).map(r=>r.id).sort();
-          for(const [left,right,status] of [[gb,gm,'ALTERNATIVE_DECLARED_REMAINS'],[gm,gh,'REVIEW_LAST_DECLARED_LOST']]){
-            assert.equal(git(g,'rev-parse',left+':data.json'),git(g,'rev-parse',right+':data.json'));
-            const old=manual(left),next=manual(right),r=JSON.parse(run(rg,g,left,right).raw);
-            const t=r.grounds.targets.find(x=>x.role==='implemented_by'&&x.target.pointer==='/stable');
-            assert.equal(t.status,status);assert.deepEqual(t.base.map(x=>x.requirement),old);assert.deepEqual(t.head.map(x=>x.requirement),next);
-            out('MANUAL_GROUNDS',{base:left,head:right,old,next,status,R1:{treeListings:2,requirementReads:4,targetReads:2,roleAndPointerJoin:1},R2:{invocations:1},targetChanged:t.targetChanged,authority:t.authority,humanTime:'UNKNOWN'});
-          }
-          measured('retirement',[first,rg],g,gm,gh);
-          // Equal-blob stress: identical source occurs at distinct paths; same insertion each.
-          const cache=init('equal-blob'),n=8;
-          for(let i=0;i<n;i++)put(cache,'copy'+i+'.mjs',core);
-          const cb=commit(cache,'equal blobs');
-          for(let i=0;i<n;i++)put(cache,'copy'+i+'.mjs',core.toString()+'\n// inserted comment\n');
-          const ch=commit(cache,'equal changed blobs');
-          measured('equal-blob-8',[first,rg],cache,cb,ch);
-          // Reproduce accepted self-host pair on actual candidate tree; no product mutation.
-          const self=init('self-host-cost');git(self,'fetch','--depth=1',first,'HEAD');git(self,'checkout','--detach','FETCH_HEAD');
-          const {renderDocumentation,expectedProjectionState,verifyDocumentation}=await import(pathToFileURL(join(rg,'scripts/self-host-docs.mjs')).href);
-          assert.equal(verifyDocumentation(self),true);const sb=git(self,'rev-parse','HEAD');
-          const js=readFileSync(join(self,'scripts/self-host-docs.mjs'),'utf8'),formatted=js.replace('export function renderDocumentation(root=moduleRoot){','export function renderDocumentation(root = moduleRoot) {');
-          assert.notEqual(formatted,js);put(self,'scripts/self-host-docs.mjs',formatted+'\nfunction slice2UnusedWitness(){return 42;}\n');
-          const m=JSON.parse(readFileSync(join(self,'.repo-guard/readme-model.json'),'utf8'));m.readme.intro+=' Review-content self-host witness.';put(self,'.repo-guard/readme-model.json',JSON.stringify(m,null,2)+'\n');
-          put(self,'src/snapshot-transition.mts',readFileSync(join(self,'src/snapshot-transition.mts'),'utf8')+'\n// Slice 2 unsupported TS witness.\n');
-          const outputs=renderDocumentation(self);put(self,'README.md',outputs['repo-guard.docs.readme']);put(self,'docs/cli-reference.md',outputs['repo-guard.docs.cli-reference']);put(self,'.repo-guard/projections.json',JSON.stringify(expectedProjectionState(self,outputs),null,2)+'\n');assert.equal(verifyDocumentation(self),true);
-          const sh=commit(self,'integral same self-host witness');assert.equal(git(self,'rev-parse',sh+'^{tree}'),'c5ef323dcb561fee3b4368e507aed1812efa0d08');
-          measured('self-host',[first,rg],self,sb,sh);
-          const sj=JSON.parse(run(rg,self,sb,sh).raw),st=run(rg,self,sb,sh,'text');
-          const counts={};for(const t of sj.grounds.targets){const k=t.status+':'+t.targetChanged;counts[k]=(counts[k]??0)+1;}
-          const unchanged=sj.grounds.targets.filter(t=>t.status==='REVIEW_AFFECTED'&&t.targetChanged===false&&!t.added.length&&!t.removed.length);
-          const beforeText=run(first,self,sb,sh,'text');
-          assert.ok(st.bytes<beforeText.bytes/2);
-          for(const t of unchanged)assert.ok(st.raw.includes(JSON.stringify(t.target)),'missing target '+JSON.stringify(t.target));
-          assert.equal(JSON.stringify(JSON.parse(run(first,self,sb,sh).raw)),JSON.stringify(sj));
-          out('MINIMIZED_SELF_HOST',{beforeBytes:beforeText.bytes,afterBytes:st.bytes,unchangedTargets:unchanged.length,allTargetsPresent:true});
-          out('SELF_HOST_NOISE',{base:sb,head:sh,tree:git(self,'rev-parse',sh+'^{tree}'),groups:sj.grounds.targets.length,counts,unchangedReviewGroups:unchanged.length,textBytes:st.bytes,groundLines:st.raw.split('\n').filter(l=>l.startsWith('GROUND ')).length,fileBasisLines:st.raw.split('\n').filter(l=>l.startsWith('FILE BASIS ')).length,changedPaths:sj.files.length,signals:sj.deltas.length,authority:'UNKNOWN'});
-          assert.equal(git(self,'status','--porcelain'),'');assert.equal(git(fixture,'status','--porcelain'),'');
-          const installed=join(tmp,'installed/node_modules/repo-guard');
-          for(const [name,d,left,right] of [['content',fixture,b,h],['grounds',g,gm,gh],['self-host',self,sb,sh],['equal-blobs',cache,cb,ch]]){
-            for(const format of ['json','text'])assert.equal(run(installed,d,left,right,format).sha,run(rg,d,left,right,format).sha,name+' '+format);
-          }
-          out('FINAL_INSTALLED',{candidate:git(rg,'rev-parse','HEAD'),tree:git(rg,'rev-parse','HEAD^{tree}'),fixtures:4,formats:2,exact:true});
-          out('COST_COMPLETE',{node:process.version,acorn:acorn.version,manualRequirements:0,manualRelations:0,permanentJobs:0});
+          const old=resolve('old'),rg=resolve('rg'),cwd=resolve('consumer'),installed=join(process.env.RUNNER_TEMP,'installed/node_modules/repo-guard');
+          const b='151d2dcf34e82fb44df25088ef617d96f3424939',h='20be817a60af1f282fb14b07267b137df4426160';
+          const run=(tool,format)=>{const p=spawnSync(process.execPath,[join(tool,'dist/repo-guard.mjs'),'review-content','--base',b,'--head',h,'--parser-root',rg,...(format?['--format',format]:[])],{cwd,encoding:'utf8',maxBuffer:64*1024*1024});assert.ifError(p.error);assert.equal(p.status,0,p.stderr);assert.equal(p.stderr,'');return p.stdout;};
+          const text=run(old,'text'),json=run(old,'json'),r=JSON.parse(json),sum=run(rg,'summary');
+          for(const format of [undefined,'text','json'])assert.equal(run(rg,format),run(old,format));
+          for(const format of ['summary','text','json'])assert.equal(run(installed,format),run(rg,format));
+          assert.equal(run(rg,'summary'),sum);
+          const changed=r.grounds.requirements.filter(x=>x.changes.length);
+          const ids=['HDBMS-01','HDBMS-09','HDBMS-18','HDBMS-34','HDBMS-42'];
+          assert.deepEqual(changed.map(x=>x.id),ids);
+          for(const req of changed){assert.ok(req.changes.includes('normative'));assert.ok(!req.changes.includes('relations'));assert.ok(sum.includes('REQUIREMENT '+JSON.stringify(req.id)));assert.ok(sum.includes(JSON.stringify(req.base.path)));assert.ok(sum.includes(JSON.stringify(req.head.path)));}
+          const p=new Map(),sides=[];
+          for(const f of r.files)for(const side of [f.base,f.head])if(side){sides.push(side);if(side.profile==='markdown-v1')for(const u of side.units)if(u.kind==='paragraph')p.set(u.id,f.path);}
+          const adds=r.deltas.filter(d=>d.kind==='add'&&p.has(d.head)),deletes=r.deltas.filter(d=>d.kind==='delete'&&p.has(d.base)),docs=new Set([...adds.map(d=>p.get(d.head)),...deletes.map(d=>p.get(d.base))]);
+          assert.equal(adds.length,37);assert.equal(deletes.length,37);assert.equal(docs.size,9);
+          assert.ok(sum.includes('Markdown paragraphs: add=37 delete=37; documents=9; not paired'));
+          const unchanged=r.grounds.targets.filter(t=>t.targetChanged===false&&!t.added.length&&!t.removed.length).length;
+          assert.equal(r.files.length,16);assert.equal(r.grounds.targets.length,131);assert.equal(unchanged,115);
+          assert.ok(sum.includes('Targets=131; unchanged value and declarations=115;'));
+          const unknown=sides.filter(s=>s.status==='UNKNOWN').length,partial=sides.filter(s=>s.status==='PARTIAL').length,residual=sides.reduce((n,s)=>n+(s.residualBytes??0),0);
+          assert.ok(sum.includes('unknown sides='+unknown+'; partial sides='+partial));
+          assert.ok(sum.includes('residual='+residual+' B'));
+          const metrics=s=>({bytes:Buffer.byteLength(s),lines:s.trimEnd().split('\n').length,sha256:createHash('sha256').update(s).digest('hex')});
+          assert.ok(metrics(sum).lines<=20);
+          assert.equal(execFileSync('git',['status','--porcelain'],{cwd,encoding:'utf8'}),'');
+          console.log('SUMMARY_BEGIN\n'+sum+'SUMMARY_END');
+          console.log('SUMMARY_RESULT '+JSON.stringify({base:b,head:h,text:metrics(text),json:metrics(json),summary:metrics(sum),ids,adds:adds.length,deletes:deletes.length,docs:docs.size,targets:r.grounds.targets.length,unchanged,unknown,partial,residual,oldFormatsExact:true,installedExact:true,worktreeUnchanged:true}));
           JS
+      - name: Transfer exact generated artifacts
+        working-directory: rg
+        run: |
+          python3 - <<'PY'
+          import subprocess,json,base64,hashlib
+          from pathlib import Path
+          paths=['dist/content-review.mjs','README.md','docs/cli-reference.md','.repo-guard/projections.json']
+          changed=subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],text=True).splitlines()
+          print('GENERATED_PATHS',changed)
+          assert sorted(x[3:] for x in changed)==sorted(paths),changed
+          for p in paths:
+              b=Path(p).read_bytes()
+              print('GEN_HEADER '+json.dumps({'path':p,'size':len(b),'sha256':hashlib.sha256(b).hexdigest()}))
+              encoded=base64.b64encode(b).decode()
+              for i in range(0,len(encoded),3000): print('GEN_CHUNK '+encoded[i:i+3000])
+              print('GEN_END')
+          PY
