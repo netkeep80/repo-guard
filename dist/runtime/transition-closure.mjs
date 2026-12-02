@@ -373,7 +373,7 @@ function lifecycleDeltas(base, head) {
     return out;
 }
 function owners(state, path) {
-    return path ? sorted(state.j1.owners[path] || []) : [];
+    return path && Object.hasOwn(state.j1.owners, path) ? sorted(state.j1.owners[path]) : [];
 }
 function directCandidates(delta, base, head) {
     const result = new Set();
@@ -720,7 +720,7 @@ function evaluateScopedObligations(input, deltas, applicability, relationStates)
                         rel.predicate === "verified_by" &&
                         rel.targetKind === "artifact" &&
                         rel.scopePath === spec.verifierPath &&
-                        (input.head.j1.owners[spec.verifierPath] || []).includes(id));
+                        owners(input.head, spec.verifierPath).includes(id));
                     if (!verifierValid) {
                         evidenceStatus = "INVALID";
                         localNegative = true;

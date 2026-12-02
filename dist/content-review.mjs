@@ -435,9 +435,11 @@ function groundsIndex(snapshot, state) {
     }
     for (const g of index.values())
         g.facts.sort((a, b) => factKey(a).localeCompare(factKey(b), "en"));
-    const complete = state.requirements.ok && state.j2.ok && state.j1.errors.length === 0;
+    const unresolved = [...index.values()].filter(g => g.target.kind !== "external_document")
+        .flatMap(g => g.facts.filter(f => f.resolution !== "RESOLVED").map(f => ({ requirement: f.requirement, role: g.role, target: g.target, resolution: f.resolution })));
+    const complete = state.requirements.ok && state.j2.ok && state.j1.errors.length === 0 && unresolved.length === 0;
     // J1 unjustified paths are not malformed graph data; last-edge loss may leave one.
-    return { index, resolveTarget, entries, complete, errors: { native: native.errors, lowering: state.requirements.errors, j2: state.j2.errors, unrooted: state.j2.unrooted, j1: state.j1.errors } };
+    return { index, resolveTarget, entries, complete, errors: { native: native.errors, lowering: state.requirements.errors, j2: state.j2.errors, unrooted: state.j2.unrooted, j1: state.j1.errors, unresolved } };
 }
 function reviewGrounds(inspected, changedPaths) {
     const { before, after, structural, report } = inspected;
@@ -499,9 +501,9 @@ function reviewGrounds(inspected, changedPaths) {
     for (const t of targets)
         if (t.target.kind === "artifact" || t.target.kind === "document")
             paths.add(t.target.path);
-    const files = [...paths].sort().map(path => ({ path, baseOwners: before.j1.owners[path] ?? [], headOwners: after.j1.owners[path] ?? [],
+    const files = [...paths].sort().map(path => ({ path, baseOwners: Object.hasOwn(before.j1.owners, path) ? before.j1.owners[path] : [], headOwners: Object.hasOwn(after.j1.owners, path) ? after.j1.owners[path] : [],
         scope: "file", intraContentPurpose: "UNKNOWN", authority: "UNKNOWN" }));
-    return { boundary: "observed declared facts by role and exact target; structural J2 roots and lifecycle are not independent acceptance; no semantic necessity or deletion authority",
+    return { boundary: "observed declared local facts by role and exact target; external reader unavailable; structural J2 roots and lifecycle are not independent acceptance; no semantic necessity or deletion authority",
         base: { complete: b.complete, ...b.errors }, head: { complete: h.complete, ...h.errors }, requirements, targets, files };
 }
 export function reviewContent(baseInput, headInput, parser) {
@@ -574,7 +576,7 @@ export function reviewContent(baseInput, headInput, parser) {
     for (const path of uncertain)
         deltas.push({ kind: "UNKNOWN", path, reason: "partial or incompatible structural observations", semantic: "UNKNOWN" });
     const grounds = reviewGrounds(inspected, new Set(files.map(x => x.path)));
-    return { grounds, format: "repo-guard/content-review-v1", observer: "content-review-v1", repository: base.repository, base: base.revision, head: head.revision, baseTree: base.treeIdentity, headTree: head.treeIdentity, parser: parser.status, scope: "affected paths only; repeats exclude partial or incompatible paired paths; declared structural grammar; no semantic necessity or deletion authority", files, deltas, duplicates: duplicates(bItems.filter(x => !uncertain.has(x.path)), hItems.filter(x => !uncertain.has(x.path))) };
+    return { grounds, format: "repo-guard/content-review-v1", observer: "content-review-v1", repository: base.repository, base: base.revision, head: head.revision, baseTree: base.treeIdentity, headTree: head.treeIdentity, parser: parser.status, scope: "content inventory: affected paths only; native grounds also include unchanged affected targets; repeats exclude partial or incompatible paired paths; declared structural grammar; no semantic necessity or deletion authority", files, deltas, duplicates: duplicates(bItems.filter(x => !uncertain.has(x.path)), hItems.filter(x => !uncertain.has(x.path))) };
 }
 export async function runContentReview(roots, args) {
     const option = (name) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
