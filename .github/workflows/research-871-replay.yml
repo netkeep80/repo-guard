@@ -1,48 +1,74 @@
-name: Research 874 slice 2 native build
+name: Research 874 slice 2 installed package
 on:
   push:
     branches: [research/871-native-replay]
 permissions:
   contents: read
 jobs:
-  build:
+  smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 14a4a53926d96cf87761ba36631e47570bcffab9
+          ref: 3e787e73ab994d8ec80159f2534571718513e7ff
           persist-credentials: false
+          path: rg
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run build
-      - name: Regenerate existing projections
+      - name: Pack exact candidate
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix rg
+          cd rg
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/installed" "$RUNNER_TEMP/repo-guard-6.0.1.tgz"
+      - name: Native installed CLI cause transitions
         run: |
           node --input-type=module - <<'JS'
-          import {renderDocumentation,expectedProjectionState,verifyDocumentation} from './scripts/self-host-docs.mjs';
-          import {writeFileSync} from 'node:fs';
-          const outputs=renderDocumentation();
-          writeFileSync('README.md',outputs['repo-guard.docs.readme']);
-          writeFileSync('docs/cli-reference.md',outputs['repo-guard.docs.cli-reference']);
-          writeFileSync('.repo-guard/projections.json',JSON.stringify(expectedProjectionState(),null,2)+'\n');
-          if(!verifyDocumentation())throw Error('documentation not current');
+          import assert from 'node:assert/strict';
+          import {execFileSync,spawnSync} from 'node:child_process';
+          import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+          import {resolve,join} from 'node:path';
+          import {performance} from 'node:perf_hooks';
+          const rg=resolve('rg'), tool=join(process.env.RUNNER_TEMP,'installed/node_modules/repo-guard'), dir=join(process.env.RUNNER_TEMP,'fixture');
+          const cli=join(tool,'dist/repo-guard.mjs');
+          const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+          assert.equal(git(rg,'rev-parse','HEAD'),'3e787e73ab994d8ec80159f2534571718513e7ff');
+          assert.equal(git(rg,'rev-parse','HEAD^{tree}'),'59d12c89e69fed0f5e30e7ae1a08e0f739b4e006');
+          const packageJson=JSON.parse(readFileSync(join(tool,'package.json'),'utf8'));
+          assert.deepEqual(packageJson.dependencies,{ajv:'^8.17.1',minimatch:'^10.2.5',yaml:'^2.8.3'});
+          mkdirSync(dir);git(dir,'init','-q');mkdirSync(join(dir,'requirements'));
+          const put=(p,s)=>writeFileSync(join(dir,p),s);
+          const target={kind:'document',path:'data.json',pointer:'/stable'};
+          const rel=(predicate,target)=>({predicates:[predicate],target});
+          const req=(id,relations,normative='obligation '+id)=>put('requirements/'+id+'.rg.json',JSON.stringify({format:'repo-guard/requirement-v1',id,normative,lifecycle:{accepted:false,current:false,published:false},relations}));
+          const commit=message=>{git(dir,'add','-A');execFileSync('git',['-c','user.name=Review','-c','user.email=review@example.invalid','-c','commit.gpgsign=false','commit','-qm',message],{cwd:dir,env:{...process.env,GIT_AUTHOR_DATE:'2000-01-01T00:00:00Z',GIT_COMMITTER_DATE:'2000-01-01T00:00:00Z'}});return git(dir,'rev-parse','HEAD');};
+          put('data.json','{"stable":7,"other":8}');
+          put('core.mjs','function f(){return 1;}\n');
+          req('A',[rel('implemented_by',target),rel('implemented_by',{kind:'artifact',path:'core.mjs'})]);
+          req('B',[rel('implemented_by',target),rel('documents',target)]);
+          const b=commit('two declared grounds');
+          req('A',[rel('implemented_by',{kind:'artifact',path:'core.mjs'})]);const m=commit('one declared ground lost');
+          req('B',[rel('documents',target)]);const h=commit('last implementation declaration lost');
+          const invoke=(base,head,...args)=>{const start=performance.now();const p=spawnSync(process.execPath,[cli,'review-content','--base',base,'--head',head,...args],{cwd:dir,encoding:'utf8',maxBuffer:16*1024*1024});assert.equal(p.status,0,p.stderr);return {out:p.stdout,ms:performance.now()-start};};
+          function probe(name,base,head,status){
+            const raw=invoke(base,head,'--format','json'),txt=invoke(base,head);
+            const report=JSON.parse(raw.out);
+            const x=report.grounds.targets.find(t=>t.target.pointer==='/stable'&&t.role==='implemented_by');
+            assert.equal(x.status,status);assert.equal(x.targetChanged,false);assert.equal(x.headResolution,'RESOLVED');
+            assert.equal(x.baseObject,x.headObject);assert.ok(txt.out.includes(status));
+            assert.equal(invoke(base,head,'--format','json').out,raw.out);assert.equal(invoke(base,head).out,txt.out);
+            console.log('SLICE2_NATIVE '+JSON.stringify({name,base,baseTree:git(dir,'rev-parse',base+'^{tree}'),head,headTree:git(dir,'rev-parse',head+'^{tree}'),record:x,textBytes:Buffer.byteLength(txt.out),jsonBytes:Buffer.byteLength(raw.out),ms:raw.ms,parser:report.parser}));
+          }
+          probe('ALTERNATIVE',b,m,'ALTERNATIVE_DECLARED_REMAINS');
+          probe('LAST',m,h,'REVIEW_LAST_DECLARED_LOST');
+          req('A',[rel('implemented_by',{kind:'artifact',path:'core.mjs'})],'new obligation A');
+          put('core.mjs','function f(){return 1;}\nfunction spare(){return 42;}\nspare();\n');const next=commit('new private declaration and changed normative');
+          const r=JSON.parse(invoke(h,next,'--format','json','--parser-root',rg).out);
+          assert.equal(r.parser,'Acorn 8.19.0');assert.ok(r.deltas.some(d=>d.kind==='add'&&r.files.find(f=>f.path==='core.mjs').head.units.some(u=>u.id===d.head&&u.name==='spare')));
+          assert.equal(r.grounds.files.find(f=>f.path==='core.mjs').intraContentPurpose,'UNKNOWN');
+          assert.equal(r.grounds.requirements.find(x=>x.id==='A').head.normative,'new obligation A');
+          assert.equal(git(dir,'status','--porcelain'),'');
+          console.log('SLICE2_NATIVE COMPLETE '+JSON.stringify({candidate:git(rg,'rev-parse','HEAD'),tree:git(rg,'rev-parse','HEAD^{tree}'),runtimeDependencies:packageJson.dependencies,roleIsolation:'PASS',purpose:'UNKNOWN',worktree:'unchanged'}));
           JS
-      - run: node --test --test-reporter=tap tests/test-874-review-content.mjs
-      - name: Transfer exact generated dist bytes
-        run: |
-          python3 - <<'PY'
-          import subprocess,json,base64,hashlib
-          from pathlib import Path
-          p=['dist/compiler-core.mjs','dist/content-review.mjs','README.md','docs/cli-reference.md','.repo-guard/projections.json']
-          changed=subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],text=True).splitlines()
-          print('GENERATED_PATHS',changed)
-          assert sorted(x[3:] for x in changed)==sorted(p),changed
-          for path in p:
-              b=Path(path).read_bytes()
-              print('GEN_HEADER '+json.dumps({'path':path,'size':len(b),'sha256':hashlib.sha256(b).hexdigest()}))
-              encoded=base64.b64encode(b).decode()
-              for i in range(0,len(encoded),3000): print('GEN_CHUNK '+encoded[i:i+3000])
-              print('GEN_END')
-          PY
