@@ -239,3 +239,12 @@ test("#874 P2-AUD-01 Markdown paragraph reorder and repeated heading scopes",()=
   const q=JSON.parse(run(b,h,"--format","json").stdout);
   assert.ok(q.deltas.some(d=>d.kind==="UNKNOWN"||d.kind==="move"));
 }));
+
+test("#874 P2-AUD-01 equal blobs in different files are distinct scope occurrences",()=>fixture(({put,commit,run})=>{
+  const common="function outer(){function f(){return 1;} return f();}\n";
+  put("a.mjs",common);put("b.mjs",common);const base=commit();
+  put("a.mjs",common+"console.log(1);\n");put("b.mjs","console.log(2);\n"+common);const head=commit();
+  const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);
+  const r=JSON.parse(p.stdout);assert.deepEqual(r.deltas.map(d=>d.kind),["add","add"]);
+  assert.notEqual(r.files[0].base.units.find(u=>u.name==="f").id,r.files[1].base.units.find(u=>u.name==="f").id);
+}));

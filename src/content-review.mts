@@ -213,15 +213,13 @@ function scopeCorrespondence(base:Item[],head:Item[]) {
       a.children.forEach((x,i)=>pair(x,b.children[i]));return;
     }
     const left=new Set(a.children),right=new Set(b.children);
-    const match=(key:(s:Scope)=>string)=>{
-      for(const [k,x] of groups(left,key)){
-        const y=groupsRight.get(k);
-        if(x.length===1&&y?.length===1){left.delete(x[0]);right.delete(y[0]);pair(x[0],y[0]);}
-      }
-    };
-    let groupsRight=groups(right,x=>JSON.stringify([x.label,x.signature]));
-    match(x=>JSON.stringify([x.label,x.signature]));
-    groupsRight=groups(right,x=>x.label);
+    const exact=(x:Scope)=>JSON.stringify([x.label,x.signature]);
+    const exactRight=groups(right,exact);
+    for(const [k,x] of groups(left,exact)){
+      const y=exactRight.get(k);
+      if(x.length===1&&y?.length===1){left.delete(x[0]);right.delete(y[0]);pair(x[0],y[0]);}
+    }
+    const groupsRight=groups(right,x=>x.label);
     // A unique label under a corresponding parent is only a local candidate.
     // Repeated original labels must not become "unique" by elimination.
     const allLeft=groups(a.children,x=>x.label),allRight=groups(b.children,x=>x.label);
@@ -296,7 +294,7 @@ export function reviewContent(baseInput:SnapshotObservation,headInput:SnapshotOb
   const {base,head}=normalizeSnapshotTransition(baseInput.repository,baseInput,headInput);
   const before=new Map(base.entries.map(e=>[e.path,e])),after=new Map(head.entries.map(e=>[e.path,e]));
   const p0=projectionReader(base,before),p1=projectionReader(head,after);
-  const cache=new Map<string,Observation>(), bItems:Item[]=[], hItems:Item[]=[];
+  const bItems:Item[]=[], hItems:Item[]=[];
   function side(s:SnapshotObservation,e:SnapshotEntry,entries:Map<string,SnapshotEntry>,projection:ProjectionReader,items:Item[]):Side {
     if(e.type==="commit")return {mode:e.mode,blob:e.object,bytes:null,profile:"gitlink",status:"UNKNOWN",notes:["gitlink has no blob bytes"],units:[],analyzedBytes:0,residualBytes:null,residual:[],generatedRegions:[],ownership:projection.status};
     const bytes=Buffer.from(s.readBytes(e.path)!);
@@ -304,17 +302,12 @@ export function reviewContent(baseInput:SnapshotObservation,headInput:SnapshotOb
     let profile=regular(e)?(/\.(?:md|markdown)$/i.test(e.path)?"markdown":/\.(?:js|mjs)$/.test(e.path)?"javascript":"unsupported"):"nonregular";
     if(profile==="markdown"||profile==="javascript")try{source=decodeUtf8Strict(bytes);}catch{}
     const goal=profile==="javascript"?goalFor(e.path,s,entries):null;
-    const key=JSON.stringify([e.object,profile,goal,parser.status]);
-    let obs=cache.get(key);
-    if(!obs){
-      if(source===undefined)obs=unknown(profile,profile==="markdown"||profile==="javascript"?"invalid UTF-8":"unsupported source format or mode");
-      else if(profile==="markdown")obs=markdown(source);
-      else if(!goal)obs=unknown(profile,"unknown module/script goal");
-      else if(!parser.acorn)obs=unknown(profile,parser.status);
-      else obs=javascript(source,goal,parser.acorn);
-      cache.set(key,obs);
-    }
-    observation=obs;
+    // Scope objects represent occurrences in this exact side/path, never a shared blob.
+    if(source===undefined)observation=unknown(profile,profile==="markdown"||profile==="javascript"?"invalid UTF-8":"unsupported source format or mode");
+    else if(profile==="markdown")observation=markdown(source);
+    else if(!goal)observation=unknown(profile,"unknown module/script goal");
+    else if(!parser.acorn)observation=unknown(profile,parser.status);
+    else observation=javascript(source,goal,parser.acorn);
     const offsets=source===undefined?new Map<number,number>():byteOffsets(source);
     const units=observation.units.map((raw,i)=>{
       const r=byteRange(offsets,raw);
