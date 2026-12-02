@@ -489,17 +489,65 @@ export function reviewContent(baseInput:SnapshotObservation,headInput:SnapshotOb
   return {grounds,format:"repo-guard/content-review-v1",observer:"content-review-v1",repository:base.repository,base:base.revision,head:head.revision,baseTree:base.treeIdentity,headTree:head.treeIdentity,parser:parser.status,scope:"content inventory: affected paths only; native grounds also include unchanged affected targets; repeats exclude partial or incompatible paired paths; declared structural grammar; no semantic necessity or deletion authority",files,deltas,duplicates:duplicates(bItems.filter(x=>!uncertain.has(x.path)),hItems.filter(x=>!uncertain.has(x.path)))};
 }
 
+// Summary is a view of the existing observations, not a second analysis.
+function summaryLines(report:ReturnType<typeof reviewContent>):string[] {
+  const {files,deltas,duplicates,grounds}=report;
+  const count=(items:readonly string[])=>{
+    const counts=new Map<string,number>();
+    for(const item of items)counts.set(item,(counts.get(item)??0)+1);
+    return [...counts].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,n])=>k+"="+n).join(" ")||"none";
+  };
+  const changed=grounds.requirements.filter(r=>r.changes.length);
+  const unchanged=grounds.targets.filter(t=>t.targetChanged===false&&!t.added.length&&!t.removed.length).length;
+  const lines=[
+    "RepoGuard content review summary BASE "+report.base+" HEAD "+report.head,
+    "Changed paths="+files.length+"; changed requirements="+changed.length+"; affected requirements="+grounds.requirements.length,
+  ];
+  for(const r of changed){
+    const paths=r.base?.path===r.head?.path?"BASE/HEAD "+JSON.stringify(r.base?.path):
+      "BASE "+JSON.stringify(r.base?.path??null)+" HEAD "+JSON.stringify(r.head?.path??null);
+    const relationNote=r.base&&r.head?(r.changes.includes("relations")?"relations changed":"relations unchanged"):"relations on one side only";
+    lines.push("REQUIREMENT "+JSON.stringify(r.id)+"; changes="+r.changes.join(",")+"; "+relationNote+"; "+paths);
+  }
+  lines.push("Ground index: BASE "+(grounds.base.complete?"complete":"incomplete")+"; HEAD "+(grounds.head.complete?"complete":"incomplete")+"; local declared facts only");
+  lines.push("Targets="+grounds.targets.length+"; unchanged value and declarations="+unchanged+"; "+count(grounds.targets.map(t=>t.status)));
+  for(const t of grounds.targets)if(t.status==="REVIEW_LAST_DECLARED_LOST"||t.status==="ALTERNATIVE_DECLARED_REMAINS")
+    lines.push("GROUND "+t.status+" "+t.role+" "+JSON.stringify(t.target)+"; removed="+JSON.stringify(t.removed.map(f=>f.requirement))+"; retained="+JSON.stringify(t.retained.map(f=>f.requirement)));
+  const paragraphs=new Map<string,string>();
+  const sides:Side[]=[];
+  for(const f of files)for(const side of [f.base,f.head])if(side){
+    sides.push(side);
+    if(side.profile==="markdown-v1")for(const u of side.units)if(u.kind==="paragraph")paragraphs.set(u.id,f.path);
+  }
+  let added=0,deleted=0;
+  const docs=new Set<string>();
+  for(const d of deltas){
+    const p=d.kind==="add"?paragraphs.get(d.head):d.kind==="delete"?paragraphs.get(d.base):undefined;
+    if(p!==undefined){docs.add(p);if(d.kind==="add")added++;else deleted++;}
+  }
+  lines.push("Content deltas="+deltas.length+"; "+count(deltas.map(d=>d.kind))+"; repeat groups="+duplicates.length);
+  lines.push("Markdown paragraphs: add="+added+" delete="+deleted+"; documents="+docs.size+"; not paired");
+  lines.push("UNKNOWN: unknown sides="+sides.filter(s=>s.status==="UNKNOWN").length+"; partial sides="+sides.filter(s=>s.status==="PARTIAL").length+
+    "; unknown deltas="+deltas.filter(d=>d.kind==="UNKNOWN").length+"; unknown targets="+grounds.targets.filter(t=>t.status==="UNKNOWN").length+
+    "; residual="+sides.reduce((n,s)=>n+(s.residualBytes??0),0)+" B across BASE/HEAD; unavailable blob sides="+sides.filter(s=>s.bytes===null).length);
+  lines.push("Parser: "+report.parser+"; unknown ownership sides="+sides.filter(s=>s.ownership.startsWith("UNKNOWN")).length);
+  lines.push("Advisory: observed declarations and structures only, not a completeness or semantic verdict; read normative text before deciding equivalence.");
+  lines.push("Full details: --format text or --format json (same BASE/HEAD and parser-root).");
+  return lines;
+}
+
 export async function runContentReview(roots:{repoRoot:string},args:string[]):Promise<number> {
   const option=(name:string)=>{const index=args.indexOf(name);return index>=0?args[index+1]:undefined;};
   const b=option("--base"),h=option("--head"),format=option("--format")??"text";
   if(!b||!h)throw Error("review-content requires --base and --head");
-  if(format!=="text"&&format!=="json")throw Error("unsupported review-content format");
+  if(format!=="text"&&format!=="json"&&format!=="summary")throw Error("unsupported review-content format");
   const root=runGit(["rev-parse","--show-toplevel"],{cwd:roots.repoRoot}).trim();
   const base=resolveCommit(root,b),head=resolveCommit(root,h),repository="local/repository";
   const parser=loadParser(option("--parser-root"),root);
   const report=reviewContent(acquireLocalSnapshot(root,repository,base),acquireLocalSnapshot(root,repository,head),parser);
   const lines: string[] = [];
   if (format === "json") lines.push(JSON.stringify(report, null, 2));
+  else if (format === "summary") lines.push(...summaryLines(report));
   else {
     const { files, deltas, duplicates, grounds, ...header } = report;
     lines.push("RepoGuard content review " + JSON.stringify(header));
