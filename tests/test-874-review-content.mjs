@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync, symlinkSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join, resolve, dirname } from "node:path";
@@ -152,5 +152,51 @@ test("#874 large reports fully flush both formats to piped stdout",()=>fixture((
   const r=JSON.parse(p.stdout);assert.equal(r.files[0].head.units.filter(u=>u.kind==="FunctionDeclaration").length,301);
   const text=run(base,head,"--parser-root",root);assert.equal(text.status,0,text.stderr);
   assert.match(text.stdout,/Observed changed paths: 1; deltas: 1; repeat groups: 0\n$/);
-  assert.deepEqual(JSON.parse(text.stdout.split("\n").find(x=>x.startsWith("FILE ")).slice(5)),r.files[0]);
+  assert.ok(text.stdout.includes("units=301"));
+  assert.ok(text.stdout.includes("residual="+r.files[0].head.residualBytes+" B"));
+  assert.ok(text.stdout.includes('DELTA add BASE - -> HEAD "core.mjs" ['+r.files[0].head.units.find(u=>u.name==="extra").start+','));
+  assert.ok(Buffer.byteLength(text.stdout)<5000);
+  assert.equal(run(base,head,"--parser-root",root).stdout,text.stdout);
+}));
+
+test("#874 mode boundaries: symlinks are bytes, gitlinks have no source, executable regular files are parsed",()=>fixture(({dir,git,put,commit,run})=>{
+  put("actual.mjs","function target(){return 1;}\n");put("script.mjs","function old(){}\n");const base=commit();
+  symlinkSync("actual.mjs",join(dir,"link.mjs"));put("script.mjs","function newCode(){}\n");chmodSync(join(dir,"script.mjs"),0o755);
+  git("add","-A");git("update-index","--add","--cacheinfo","160000,"+base+",sub.mjs");
+  git("-c","user.name=Review","-c","user.email=review@example.invalid","-c","commit.gpgsign=false","commit","-qm","mode fixture");const head=git("rev-parse","HEAD");
+  const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);const r=JSON.parse(p.stdout);
+  const link=r.files.find(f=>f.path==="link.mjs").head;
+  assert.equal(link.mode,"120000");assert.equal(link.status,"UNKNOWN");assert.equal(link.units.length,0);assert.equal(link.bytes,Buffer.byteLength("actual.mjs"));assert.equal(link.residualBytes,link.bytes);
+  const sub=r.files.find(f=>f.path==="sub.mjs").head;
+  assert.equal(sub.mode,"160000");assert.equal(sub.blob,base);assert.equal(sub.bytes,null);assert.equal(sub.residualBytes,null);assert.equal(sub.units.length,0);
+  const script=r.files.find(f=>f.path==="script.mjs");assert.equal(script.head.mode,"100755");assert.equal(script.kind,"mode_change");assert.ok(script.head.units.some(u=>u.name==="newCode"));
+  const text=run(base,head,"--parser-root",root).stdout;assert.ok(text.includes("120000"));assert.ok(text.includes("160000"));assert.ok(text.includes("blob bytes unavailable"));assert.ok(text.includes("UNKNOWN"));
+}));
+test("#874 existing Projection ownership: exact hybrid interval, whole file and conflict without authority claims",()=>fixture(({put,commit,run})=>{
+  const begin="<!-- rg:a:begin -->",end="<!-- rg:a:end -->",anchor='<a id="root"></a>';
+  const manual=anchor+"\n# 😀 Root\n\nРучной текст.\n\n";
+  const old=manual+begin+"\nстарое 🧪\n"+end+"\n\nManual tail.\n";
+  const newer=manual+begin+"\nновое 🧪\n"+end+"\n\nManual tail changed.\n";
+  const model=(id,target)=>({schema:"repo-guard/projection-model/v0",id,sources:[{id:"source",kind:"repository_content",path:"input.txt",algorithm:"sha256"}],target,generator:{contract_id:"fixture/v1"},required_evidence:[]});
+  const hybrid=model("hybrid",{path:"hybrid.md",ownership:"hybrid",locator:{kind:"markdown_owned_block",anchor_id:"root",block_id:"a",begin_marker:begin,end_marker:end}});
+  const generated=model("whole",{path:"generated.md",ownership:"generated"});
+  const state=models=>JSON.stringify({schema:"repo-guard/projection-check/v0",entries:models.map(model=>({state:"retained",model}))});
+  put("input.txt","input");put("hybrid.md",old);put("generated.md","# Old\n");put(".repo-guard/projections.json",state([hybrid,generated]));const base=commit();
+  put("hybrid.md",newer);put("generated.md","# New\n");const head=commit();
+  const p=run(base,head,"--format","json");assert.equal(p.status,0,p.stderr);const r=JSON.parse(p.stdout);
+  const f=r.files.find(f=>f.path==="hybrid.md");
+  for(const [side,source] of [[f.base,old],[f.head,newer]]){
+    assertCoverage(side,Buffer.from(source));assert.equal(side.generatedRegions.length,1);
+    const interval=side.generatedRegions[0];assert.equal(interval.start,Buffer.byteLength(manual));
+    assert.equal(Buffer.from(source).subarray(interval.start,interval.end).toString(),source.slice(source.indexOf(begin),source.indexOf(end)+end.length));
+    assert.match(side.ownership,/not acceptance or freshness/);
+    assert.ok(side.bytes-interval.end>0);
+  }
+  const whole=r.files.find(f=>f.path==="generated.md").head;
+  assert.deepEqual(whole.generatedRegions,[{start:0,end:whole.bytes,projectionId:"whole",state:"retained"}]);
+  const text=run(base,head).stdout;assert.ok(text.includes("outside declared intervals="));assert.ok(text.includes("not acceptance or freshness"));
+  const conflict=model("conflict",{path:"hybrid.md",ownership:"generated"});
+  put(".repo-guard/projections.json",state([hybrid,generated,conflict]));put("hybrid.md",newer+"\nconflict\n");const bad=commit();
+  const q=run(head,bad,"--format","json");assert.equal(q.status,0,q.stderr);const badFile=JSON.parse(q.stdout).files.find(f=>f.path==="hybrid.md").head;
+  assert.match(badFile.ownership,/UNKNOWN/);assert.deepEqual(badFile.generatedRegions,[]);
 }));
