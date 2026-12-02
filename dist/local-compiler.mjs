@@ -5,7 +5,7 @@ import { evaluateCompiler } from "./compiler-core.mjs";
 import { listTrackedEntriesAtRef, readFileBytesAtRef, runGit } from "./git.mjs";
 import { CHANGED_LINES_SEMANTICS, } from "./runtime/transition-closure.mjs";
 const sha40 = /^[0-9a-f]{40}$/;
-function resolveCommit(root, ref) {
+export function resolveCommit(root, ref) {
     if (!sha40.test(ref))
         throw new Error("Git revision must be a literal lowercase 40-hex commit SHA");
     const resolved = runGit(["rev-parse", "--verify", ref + "^{commit}"], { cwd: root }).trim();
@@ -127,7 +127,7 @@ function localObservations(repository, base, head, raw) {
         value,
     }));
 }
-function acquireLocalSnapshot(root, repository, revision) {
+export function acquireLocalSnapshot(root, repository, revision) {
     const entries = listTrackedEntriesAtRef(revision, root);
     const tracked = new Set(entries.map(entry => entry.path));
     const treeIdentity = runGit(["rev-parse", "--verify", revision + "^{tree}"], { cwd: root }).trim();

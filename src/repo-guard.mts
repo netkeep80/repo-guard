@@ -13,6 +13,7 @@ interface CommandSpec {
 }
 const COMMAND_SPECS: Record<string, CommandSpec> = {
   check: { options: valueOptions("--base", "--head", "--format"), positionals: 0, run: async (roots, args) => (await import("./local-compiler.mjs")).runLocalCheck(roots, args) },
+  "review-content": { options: valueOptions("--base", "--head", "--format", "--parser-root"), positionals: 0, run: async (roots, args) => (await import("./content-review.mjs")).runContentReview(roots, args) },
   build: { options: valueOptions("--base", "--head", "--outputs"), positionals: 0, run: async (roots, args) => (await import("./projection-materialize.mjs")).runProjectionBuild(roots, args) },
 };
 export const COMMANDS = Object.freeze(Object.keys(COMMAND_SPECS));

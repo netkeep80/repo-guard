@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { COMMANDS, runCli } from "../dist/repo-guard.mjs";
 
-assert.deepEqual([...COMMANDS].sort(), ["build", "check"]);
+assert.deepEqual([...COMMANDS].sort(), ["build", "check", "review-content"]);
 
 const originalError = console.error;
 const errors = [];
@@ -18,6 +18,8 @@ try {
     ["check", "--base"],
     ["check", "--bogus"],
     ["build", "--bogus"],
+    ["review-content", "--bogus"],
+    ["review-content", "--base"],
   ]) {
     const code = await runCli(args);
     assert.equal(code, 1, `expected failure for ${JSON.stringify(args)}`);
@@ -26,4 +28,4 @@ try {
   console.error = originalError;
 }
 assert.ok(errors.every((line) => line.startsWith("ERROR:")));
-console.log("CLI exposes only check/build and rejects retired policy commands");
+console.log("CLI exposes check/build/review-content and rejects retired policy commands");
