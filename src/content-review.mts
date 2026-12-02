@@ -122,7 +122,7 @@ function markdown(source: string): Observation {
 
 const isNode = (v: any): v is Node => !!v && typeof v === "object" && typeof v.type === "string" && Number.isInteger(v.start) && Number.isInteger(v.end);
 const ast = (node: unknown) => JSON.stringify(node,(key,value)=>["start","end","loc","range"].includes(key)?undefined:typeof value==="bigint"?{bigint:String(value)}:value);
-function javascript(source: string, goal: "script"|"module", acorn: Acorn): Observation {
+function javascript(source: string, goal: "script"|"module"|"commonjs", acorn: Acorn): Observation {
   const comments: Range[] = [], tokens: Range[] = [];
   let program: Node;
   try { program=acorn.parse(source,{ecmaVersion:"latest",sourceType:goal,onComment:comments,onToken:tokens,allowHashBang:true}); }
@@ -168,8 +168,9 @@ function javascript(source: string, goal: "script"|"module", acorn: Acorn): Obse
 }
 
 const regular=(e:SnapshotEntry|undefined)=>e?.type==="blob"&&(e.mode==="100644"||e.mode==="100755");
-function goalFor(path:string,s:SnapshotObservation,entries:Map<string,SnapshotEntry>):"script"|"module"|null {
+function goalFor(path:string,s:SnapshotObservation,entries:Map<string,SnapshotEntry>):"script"|"module"|"commonjs"|null {
   if(path.endsWith(".mjs")) return "module";
+  if(path.endsWith(".cjs")) return "commonjs";
   let dir=posix.dirname(path);
   while(true) {
     const p=dir==="."?"package.json":dir+"/package.json";
@@ -427,7 +428,7 @@ export function reviewContent(baseInput:SnapshotObservation,headInput:SnapshotOb
     if(e.type==="commit")return {mode:e.mode,blob:e.object,bytes:null,profile:"gitlink",status:"UNKNOWN",notes:["gitlink has no blob bytes"],units:[],analyzedBytes:0,residualBytes:null,residual:[],generatedRegions:[],ownership:projection.status};
     const bytes=Buffer.from(s.readBytes(e.path)!);
     let source:string|undefined, observation:Observation;
-    let profile=regular(e)?(/\.(?:md|markdown)$/i.test(e.path)?"markdown":/\.(?:js|mjs)$/.test(e.path)?"javascript":"unsupported"):"nonregular";
+    let profile=regular(e)?(/\.(?:md|markdown)$/i.test(e.path)?"markdown":/\.(?:js|mjs|cjs)$/.test(e.path)?"javascript":"unsupported"):"nonregular";
     if(profile==="markdown"||profile==="javascript")try{source=decodeUtf8Strict(bytes);}catch{}
     const goal=profile==="javascript"?goalFor(e.path,s,entries):null;
     // Cache immutable observations, not the scope occurrences used by matching.
