@@ -391,3 +391,35 @@ test("#874 slice 2 missing non-provenance requirement target makes local index i
   const old=spawnSync(process.execPath,[cli,"--repo-root",dir,"check","--base",base,"--head",head,"--format","summary"],{cwd:dir,encoding:"utf8"});
   assert.equal(old.status,1);assert.match(old.stdout,/RepoGuard check: RED/);assert.doesNotMatch(old.stderr,/not iterable/);
 }));
+
+test("#874 integral: cached equal blobs keep distinct side/path scopes including empty blocks",()=>fixture(({put,git,commit,run})=>{
+  const before="{function f(){}}\n{}\n",after="{}\n{function f(){}}\n";
+  put("a.mjs",before);put("b.mjs",before);const base=commit();
+  put("a.mjs",after);put("b.mjs",after);const head=commit();
+  const r=JSON.parse(run(base,head,"--format","json","--parser-root",root).stdout);
+  for(const file of r.files){
+    assert.ok(r.deltas.some(d=>d.kind==="move"&&file.head.units.some(u=>u.id===d.head)));
+    assert.ok(file.head.units.every(u=>!r.files.filter(f=>f!==file).some(f=>f.head.units.some(v=>v.id===u.id))));
+  }
+  git("update-index","--chmod=+x","a.mjs");git("-c","user.name=Review","-c","user.email=review@example.invalid","-c","commit.gpgsign=false","commit","-qm","mode");const mode=git("rev-parse","HEAD");
+  const m=JSON.parse(run(head,mode,"--format","json","--parser-root",root).stdout);
+  assert.equal(m.files[0].kind,"mode_change");assert.equal(m.deltas.length,0);
+}));
+test("#874 integral: compact text lists unchanged affected targets without repeated provenance",()=>fixture(({put,commit,run})=>{
+  const paths=Array.from({length:20},(_,i)=>"data-"+String(i).padStart(2,"0")+".txt");
+  for(const path of paths)put(path,"stable");
+  const relations=paths.map(path=>link("implemented_by",artifact(path)));
+  put(reqPath("A"),req("A",relations));const base=commit();
+  put(reqPath("A"),req("A",relations,"new obligation A"));const head=commit();
+  const g=grounds(run,base,head);
+  const unchanged=g.targets.filter(x=>x.targetChanged===false&&x.status==="REVIEW_AFFECTED");
+  assert.equal(unchanged.length,20);
+  const txt=run(base,head).stdout;
+  assert.equal(txt.split("\n").filter(l=>l.startsWith("GROUND REVIEW_AFFECTED implemented_by")).length,1);
+  assert.match(txt,/unchanged resolved targets=20/);
+  for(const path of paths)assert.ok(txt.includes(JSON.stringify(artifact(path))));
+  assert.match(txt,/FILE BASIS unchanged owner sets on 20 unchanged target paths/);
+  assert.match(txt,/intra-content purpose UNKNOWN/);
+  assert.match(txt,/new obligation A/);
+  assert.equal(run(base,head).stdout,txt);
+}));

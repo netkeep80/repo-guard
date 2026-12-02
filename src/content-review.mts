@@ -1,4 +1,4 @@
-// R10 slice 1: observations only. No causal, deletion, or enforcement authority.
+// Advisory structural and declared-ground observations; no semantic or enforcement authority.
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -422,7 +422,7 @@ export function reviewContent(baseInput:SnapshotObservation,headInput:SnapshotOb
   const {base,head}=inspected.structural;
   const before=new Map(base.entries.map(e=>[e.path,e])),after=new Map(head.entries.map(e=>[e.path,e]));
   const p0=projectionReader(base,before),p1=projectionReader(head,after);
-  const bItems:Item[]=[], hItems:Item[]=[];
+  const cache=new Map<string,Observation>(), bItems:Item[]=[], hItems:Item[]=[];
   function side(s:SnapshotObservation,e:SnapshotEntry,entries:Map<string,SnapshotEntry>,projection:ProjectionReader,items:Item[]):Side {
     if(e.type==="commit")return {mode:e.mode,blob:e.object,bytes:null,profile:"gitlink",status:"UNKNOWN",notes:["gitlink has no blob bytes"],units:[],analyzedBytes:0,residualBytes:null,residual:[],generatedRegions:[],ownership:projection.status};
     const bytes=Buffer.from(s.readBytes(e.path)!);
@@ -430,18 +430,35 @@ export function reviewContent(baseInput:SnapshotObservation,headInput:SnapshotOb
     let profile=regular(e)?(/\.(?:md|markdown)$/i.test(e.path)?"markdown":/\.(?:js|mjs)$/.test(e.path)?"javascript":"unsupported"):"nonregular";
     if(profile==="markdown"||profile==="javascript")try{source=decodeUtf8Strict(bytes);}catch{}
     const goal=profile==="javascript"?goalFor(e.path,s,entries):null;
-    // Scope objects represent occurrences in this exact side/path, never a shared blob.
-    if(source===undefined)observation=unknown(profile,profile==="markdown"||profile==="javascript"?"invalid UTF-8":"unsupported source format or mode");
-    else if(profile==="markdown")observation=markdown(source);
-    else if(!goal)observation=unknown(profile,"unknown module/script goal");
-    else if(!parser.acorn)observation=unknown(profile,parser.status);
-    else observation=javascript(source,goal,parser.acorn);
+    // Cache immutable observations, not the scope occurrences used by matching.
+    const key=JSON.stringify([e.object,profile,goal,parser.status]);
+    let cached=cache.get(key);
+    if(!cached){
+      if(source===undefined)cached=unknown(profile,profile==="markdown"||profile==="javascript"?"invalid UTF-8":"unsupported source format or mode");
+      else if(profile==="markdown")cached=markdown(source);
+      else if(!goal)cached=unknown(profile,"unknown module/script goal");
+      else if(!parser.acorn)cached=unknown(profile,parser.status);
+      else cached=javascript(source,goal,parser.acorn);
+      cache.set(key,cached);
+    }
+    observation=cached;
+    const occurrences=new Map<Scope,Scope>();
+    const instantiate=(template:Scope,parent:Scope|null)=>{
+      const copy=scope(parent,template.label,template.signature);
+      occurrences.set(template,copy);
+      for(const child of template.children)instantiate(child,copy);
+    };
+    if(observation.units.length){
+      let root=observation.units[0].scope;
+      while(root.parent)root=root.parent;
+      instantiate(root,null);
+    }
     const offsets=source===undefined?new Map<number,number>():byteOffsets(source);
     const units=observation.units.map((raw,i)=>{
       const r=byteRange(offsets,raw);
       if(!bytes.subarray(r.start,r.end).equals(Buffer.from(source!.slice(raw.start,raw.end))))throw Error("UTF-8 slice mismatch");
       const unit:Unit={...r,id:hash(JSON.stringify([s.revision,e.path,e.object,raw.kind,raw.parents,r.start,r.end,i])),kind:raw.kind,name:raw.name,parents:raw.parents,structureHash:hash(raw.structure),bytesHash:hash(bytes.subarray(r.start,r.end))};
-      items.push({scope:raw.scope,unit,path:e.path,structure:raw.structure,rename:raw.rename});
+      items.push({scope:occurrences.get(raw.scope)!,unit,path:e.path,structure:raw.structure,rename:raw.rename});
       return unit;
     });
     const generatedRegions:Side["generatedRegions"]=[];
@@ -538,13 +555,28 @@ export async function runContentReview(roots:{repoRoot:string},args:string[]):Pr
         if(r.changes.includes("constraints"))lines.push("    constraints "+JSON.stringify(x.constraints));
       }
     }
+    // Unchanged resolved targets remain listed, but identical review context is
+    // rendered once. JSON retains every original fact and exact source record.
+    const unchanged=new Set(grounds.targets.filter(t=>t.status==="REVIEW_AFFECTED"&&t.targetChanged===false&&!t.added.length&&!t.removed.length));
+    for(const list of groups(unchanged,t=>JSON.stringify([t.role,t.scope,t.base.map(f=>f.requirement),t.head.map(f=>f.requirement)])).values()){
+      const t=list[0];
+      lines.push("GROUND REVIEW_AFFECTED "+t.role+" scope="+t.scope+"; unchanged resolved targets="+list.length+"; BASE "+JSON.stringify(t.base.map(f=>f.requirement))+"; HEAD "+JSON.stringify(t.head.map(f=>f.requirement))+"; purpose UNKNOWN; exact facts in JSON");
+      for(const item of list)lines.push("  "+JSON.stringify(item.target));
+    }
     for(const t of grounds.targets){
+      if(unchanged.has(t))continue;
       lines.push("GROUND "+t.status+" "+t.role+" "+JSON.stringify(t.target)+" scope="+t.scope+"; targetChanged="+t.targetChanged+"; BASE "+t.baseResolution+"; HEAD "+t.headResolution+"; purpose UNKNOWN");
       for(const [label,facts] of [["BASE",t.base],["HEAD",t.head]] as const)
         for(const f of facts)lines.push("  "+label+" "+f.requirement+" "+JSON.stringify(f.sourcePath)+" source="+JSON.stringify(f.source)+(f.via?" via "+JSON.stringify(f.via):"")+(f.collection?"; collection":"")+"; "+f.resolution+"; authority UNKNOWN");
       if(t.removed.length||t.added.length)lines.push("  removed="+JSON.stringify(t.removed.map(x=>x.requirement))+" added="+JSON.stringify(t.added.map(x=>x.requirement))+" retained="+JSON.stringify(t.retained.map(x=>x.requirement)));
     }
-    for(const f of grounds.files)lines.push("FILE BASIS "+JSON.stringify(f.path)+" BASE "+JSON.stringify(f.baseOwners)+" HEAD "+JSON.stringify(f.headOwners)+"; file closure only; intra-content purpose UNKNOWN");
+    const changedPaths=new Set(files.map(f=>f.path));
+    let unchangedBasis=0;
+    for(const f of grounds.files){
+      if(!changedPaths.has(f.path)&&isDeepStrictEqual(f.baseOwners,f.headOwners)){unchangedBasis++;continue;}
+      lines.push("FILE BASIS "+JSON.stringify(f.path)+" BASE "+JSON.stringify(f.baseOwners)+" HEAD "+JSON.stringify(f.headOwners)+"; file closure only; intra-content purpose UNKNOWN");
+    }
+    if(unchangedBasis)lines.push("FILE BASIS unchanged owner sets on "+unchangedBasis+" unchanged target paths; file closure only; intra-content purpose UNKNOWN; exact paths and owners in JSON");
     lines.push("Full occurrence inventory and residual intervals: --format json");
     lines.push("Observed changed paths: " + files.length + "; deltas: " + deltas.length + "; repeat groups: " + duplicates.length);
   }
