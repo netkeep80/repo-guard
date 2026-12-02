@@ -248,3 +248,41 @@ test("#874 P2-AUD-01 equal blobs in different files are distinct scope occurrenc
   const r=JSON.parse(p.stdout);assert.deepEqual(r.deltas.map(d=>d.kind),["add","add"]);
   assert.notEqual(r.files[0].base.units.find(u=>u.name==="f").id,r.files[1].base.units.find(u=>u.name==="f").id);
 }));
+
+const reqPath=id=>"requirements/"+id+".rg.json";
+const req=(id,relations,normative="obligation "+id,lifecycle={accepted:false,current:false,published:false})=>JSON.stringify({format:"repo-guard/requirement-v1",id,normative,lifecycle,relations});
+const link=(predicate,target)=>({predicates:[predicate],target});
+const docRef={kind:"document",path:"data.json",pointer:"/stable"};
+const artifact=path=>({kind:"artifact",path});
+function grounds(run,b,h,...args){
+  const p=run(b,h,"--format","json",...args);assert.equal(p.status,0,p.stderr);
+  const r=JSON.parse(p.stdout);assert.ok(r.grounds,"native grounds must be visible");return r.grounds;
+}
+test("#874 slice 2 W07/W08: unchanged durable target, alternative and last declared loss",()=>fixture(({put,commit,run})=>{
+  put("data.json",'{"stable":7,"other":8}');put(reqPath("A"),req("A",[link("implemented_by",docRef)]));
+  put(reqPath("B"),req("B",[link("implemented_by",docRef)]));const base=commit();
+  put(reqPath("A"),req("A",[]));const middle=commit();
+  const a=grounds(run,base,middle).targets.find(x=>x.target.kind==="document"&&x.target.pointer==="/stable"&&x.role==="implemented_by");
+  assert.equal(a.status,"ALTERNATIVE_DECLARED_REMAINS");assert.equal(a.targetChanged,false);
+  assert.deepEqual(a.removed.map(x=>x.requirement),["A"]);assert.deepEqual(a.head.map(x=>x.requirement),["B"]);
+  put(reqPath("B"),req("B",[]));const head=commit();
+  const b=grounds(run,middle,head).targets.find(x=>x.target.kind==="document"&&x.target.pointer==="/stable"&&x.role==="implemented_by");
+  assert.equal(b.status,"REVIEW_LAST_DECLARED_LOST");assert.equal(b.targetChanged,false);assert.equal(b.head.length,0);
+  assert.equal(b.headResolution,"RESOLVED");assert.match(run(middle,head).stdout,/REVIEW_LAST_DECLARED_LOST/);
+}));
+test("#874 slice 2: roles, native source changes and scope are not semantic authority",()=>fixture(({put,commit,run})=>{
+  put("core.mjs","export function f(){return 1;}\n");put("data.json",'{"stable":7,"other":8}');
+  put(reqPath("A"),req("A",[link("implemented_by",artifact("core.mjs")),link("implemented_by",docRef)]));
+  put(reqPath("B"),req("B",[link("documents",docRef),link("verified_by",artifact("core.mjs"))]));const base=commit();
+  put(reqPath("A"),req("A",[link("implemented_by",artifact("core.mjs")),link("implemented_by",{...docRef,pointer:"/other"})],"changed obligation A"));
+  put("core.mjs","export function f(){return 1;}\nfunction spare(){return 42;}\nspare();\n");const head=commit();
+  const g=grounds(run,base,head,"--parser-root",root),old=g.targets.find(x=>x.target.pointer==="/stable"&&x.role==="implemented_by");
+  assert.equal(old.status,"REVIEW_LAST_DECLARED_LOST");
+  assert.ok(g.targets.some(x=>x.target.pointer==="/stable"&&x.role==="documents"&&x.head.some(y=>y.requirement==="B")));
+  const r=g.requirements.find(x=>x.id==="A");assert.ok(r.changes.includes("normative"));assert.ok(r.changes.includes("relations"));
+  assert.equal(r.base.normative,"obligation A");assert.equal(r.head.normative,"changed obligation A");
+  const file=g.targets.find(x=>x.target.path==="core.mjs"&&x.role==="implemented_by");
+  assert.equal(file.scope,"file");assert.equal(file.purpose,"UNKNOWN");assert.equal(file.head[0].authority,"UNKNOWN");
+  assert.equal(file.head[0].lifecycle.accepted,false);
+  assert.match(run(base,head,"--parser-root",root).stdout,/intra-content purpose UNKNOWN/);
+}));
