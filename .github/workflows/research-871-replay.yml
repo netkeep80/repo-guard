@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 80fd97d7e2006523c48b615022e0dd88b88417ad
+          ref: dbe0c8c54d8240beade35dbf794ad728733d8618
           persist-credentials: false
           path: rg
       - uses: actions/checkout@v6
@@ -41,8 +41,8 @@ jobs:
           const rg=resolve('rg'), h=resolve('consumer'), tool=join(process.env.RUNNER_TEMP,'installed/node_modules/repo-guard'), dir=join(process.env.RUNNER_TEMP,'fixture');
           const cli=join(tool,'dist/repo-guard.mjs');
           const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
-          assert.equal(git(rg,'rev-parse','HEAD'),'80fd97d7e2006523c48b615022e0dd88b88417ad');
-          assert.equal(git(rg,'rev-parse','HEAD^{tree}'),'d1a47d8cbfe2cc565fd547fc5d46787b8d78c065');
+          assert.equal(git(rg,'rev-parse','HEAD'),'dbe0c8c54d8240beade35dbf794ad728733d8618');
+          assert.equal(git(rg,'rev-parse','HEAD^{tree}'),'6734f613b5ff72f524884a48f06d8ce2ed6c9460');
           assert.equal(git(h,'rev-parse','HEAD'),'5c624bb45e9affacf70ccc9edc0163af0898776f');
           const packageJson=JSON.parse(readFileSync(join(tool,'package.json'),'utf8'));
           assert.deepEqual(packageJson.dependencies,{ajv:'^8.17.1',minimatch:'^10.2.5',yaml:'^2.8.3'});
