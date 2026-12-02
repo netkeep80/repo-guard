@@ -457,3 +457,32 @@ test("#877 summary: last, alternative, incomplete index and empty observation re
   assert.match(txt,/HEAD incomplete/);assert.doesNotMatch(txt,/GROUND REVIEW_LAST_DECLARED_LOST /);
   assert.match(summary(head,head),/not a completeness or semantic verdict/);
 }));
+
+test("#877 cjs: extension overrides module package, top-level return, UTF-8 nested occurrence and new file",()=>fixture(({dir,git,put,commit,run})=>{
+  put("package.json",'{"type":"module"}');
+  const before="// 😀 кириллица\r\nthrow Error('must never execute');\r\nfunction outer(){function inner(){return 1;} return inner();}\r\nreturn;\r\n";
+  const after=before.replace("return 1;","return 2;");
+  put("core.cjs",before);const base=commit();
+  put("core.cjs",after);put("new.cjs","module.exports = function added(){return 7;};\n");const head=commit();
+  const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);const r=JSON.parse(p.stdout);
+  const f=r.files.find(x=>x.path==="core.cjs");
+  for(const [side,source] of [[f.base,before],[f.head,after]]){
+    assert.equal(side.profile,"javascript-commonjs");assert.equal(side.status,"OBSERVED");assertCoverage(side,Buffer.from(source));
+    const u=side.units.find(x=>x.name==="inner");assert.ok(u);assert.ok(u.parents.some(p=>p.includes("outer")));
+    assert.match(Buffer.from(source).subarray(u.start,u.end).toString(),/^function inner\(\)\{return [12];\}$/);
+  }
+  assert.ok(r.deltas.some(d=>d.kind==="modify"&&f.head.units.some(u=>u.id===d.head&&u.name==="inner")));
+  const added=r.files.find(x=>x.path==="new.cjs");assert.equal(added.base,null);assert.equal(added.kind,"add");
+  assert.ok(r.deltas.some(d=>d.kind==="add"&&added.head.units.some(u=>u.id===d.head&&u.name==="added")));
+  assert.equal(run(base,head,"--format","json","--parser-root",root).stdout,p.stdout);assert.equal(git("status","--porcelain"),"");
+}));
+test("#877 cjs: invalid syntax, static import and missing or candidate parser stay UNKNOWN",()=>fixture(({dir,put,commit,run})=>{
+  put("seed.txt","seed");const base=commit();
+  put("good.cjs","return;\n");put("esm.cjs","import x from 'x';\n");put("bad.cjs","function {\n");
+  put("node_modules/acorn/dist/acorn.js","throw Error('candidate parser executed');");
+  put("node_modules/acorn/package.json",'{"version":"8.19.0"}');put("package-lock.json",'{}');const head=commit();
+  const get=(...args)=>{const p=run(base,head,"--format","json",...args);assert.equal(p.status,0,p.stderr);return JSON.parse(p.stdout);};
+  const r=get("--parser-root",root);assert.equal(r.files.find(f=>f.path==="good.cjs").head.profile,"javascript-commonjs");assert.equal(r.files.find(f=>f.path==="good.cjs").head.status,"OBSERVED");
+  for(const path of ["esm.cjs","bad.cjs"]){const side=r.files.find(f=>f.path===path).head;assert.equal(side.profile,"javascript-commonjs");assert.equal(side.status,"UNKNOWN");assert.equal(side.residualBytes,side.bytes);assert.match(side.notes.join(" "),/Acorn parse failed/);}
+  for(const args of [[],["--parser-root",dir]]){const q=get(...args);assert.match(q.parser,/UNKNOWN/);for(const path of ["good.cjs","esm.cjs","bad.cjs"]){const side=q.files.find(f=>f.path===path).head;assert.equal(side.status,"UNKNOWN");assert.equal(side.residualBytes,side.bytes);assert.equal(side.units.length,0);}}
+}));
