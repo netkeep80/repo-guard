@@ -1,36 +1,102 @@
-name: Research 874 P2 ordered occurrence correction
+name: Research 874 packaged first slice
 on:
   push:
     branches: [research/871-native-replay]
 permissions:
   contents: read
 jobs:
-  build:
+  smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 678723f35faaad567e6125d98fbc1bbd81bea3e4
+          ref: 5a484bd3c9fdb74b3d7409df78951fab45083430
           persist-credentials: false
+          path: rg
+      - uses: actions/checkout@v6
+        with:
+          repository: netkeep80/html_dbms
+          ref: 5c624bb45e9affacf70ccc9edc0163af0898776f
+          persist-credentials: false
+          path: consumer
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run build
-      - run: node --test --test-reporter=tap tests/test-874-review-content.mjs
-      - name: Transfer exact generated dist bytes
+      - name: Pack exact candidate and independent parser toolchain
         run: |
-          python3 - <<'PY'
-          import subprocess,json,base64,hashlib
-          from pathlib import Path
-          p='dist/content-review.mjs'
-          changed=subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],text=True).splitlines()
-          print('GENERATED_PATHS',changed)
-          assert changed==[' M '+p],changed
-          b=Path(p).read_bytes()
-          print('GEN_HEADER '+json.dumps({'path':p,'size':len(b),'sha256':hashlib.sha256(b).hexdigest()}))
-          encoded=base64.b64encode(b).decode()
-          for i in range(0,len(encoded),3000): print('GEN_CHUNK '+encoded[i:i+3000])
-          print('GEN_END')
-          PY
+          npm ci --ignore-scripts --no-audit --no-fund --prefix rg
+          cd rg
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/installed" "$RUNNER_TEMP/repo-guard-6.0.1.tgz"
+      - name: Execute from clean external installation
+        run: |
+          node --input-type=module - <<'JS'
+          import assert from 'node:assert/strict';
+          import {execFileSync,spawnSync} from 'node:child_process';
+          import {mkdirSync,writeFileSync,readFileSync,copyFileSync} from 'node:fs';
+          import {resolve,join} from 'node:path';
+          import {performance} from 'node:perf_hooks';
+          import {createHash} from 'node:crypto';
+          const rg=resolve('rg'), h=resolve('consumer'), tool=join(process.env.RUNNER_TEMP,'installed/node_modules/repo-guard'), dir=join(process.env.RUNNER_TEMP,'fixture');
+          const cli=join(tool,'dist/repo-guard.mjs');
+          const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8'}).trim();
+          assert.equal(git(rg,'rev-parse','HEAD'),'5a484bd3c9fdb74b3d7409df78951fab45083430');
+          assert.equal(git(rg,'rev-parse','HEAD^{tree}'),'6aba420dabdda6daef9552e199840e44982e0b8c');
+          assert.equal(git(h,'rev-parse','HEAD'),'5c624bb45e9affacf70ccc9edc0163af0898776f');
+          const packageJson=JSON.parse(readFileSync(join(tool,'package.json'),'utf8'));
+          assert.deepEqual(packageJson.dependencies,{ajv:'^8.17.1',minimatch:'^10.2.5',yaml:'^2.8.3'});
+          mkdirSync(dir);git(dir,'init','-q');
+          const core=readFileSync(join(h,'src/core.js'),'utf8'), doc=readFileSync(join(h,'docs/SRS.md'),'utf8');
+          const gitBlob=s=>createHash('sha1').update('blob '+Buffer.byteLength(s)+'\0').update(s).digest('hex');
+          assert.equal(gitBlob(core),'a34a9946cde1d33adbad18ff3f453495d6966b3c');
+          assert.equal(gitBlob(doc),'34719459db59e50417036a907e5b88807926bcea');
+          writeFileSync(join(dir,'core.mjs'),core);
+          writeFileSync(join(dir,'SRS.md'),doc);
+          const commit=message=>{git(dir,'add','-A');execFileSync('git',['-c','user.name=Review','-c','user.email=review@example.invalid','-c','commit.gpgsign=false','commit','-qm',message],{cwd:dir,env:{...process.env,GIT_AUTHOR_DATE:'2000-01-01T00:00:00Z',GIT_COMMITTER_DATE:'2000-01-01T00:00:00Z'}});return git(dir,'rev-parse','HEAD');};
+          const b=commit('exact source copies; explicit mjs goal');
+          const original=core.split('\n').find(l=>l.startsWith('function sameHead('));assert.ok(original);
+          writeFileSync(join(dir,'core.mjs'),core+'\nfunction copyScope(){'+original+'}\n');
+          writeFileSync(join(dir,'SRS.md'),doc+'\n\nНовый редакционный пример 🧪.\n');
+          const head=commit('bounded content change');
+          const run=(...opts)=>{const start=performance.now();const p=spawnSync(process.execPath,[cli,'review-content','--base',b,'--head',head,...opts],{cwd:dir,encoding:'utf8',maxBuffer:32*1024*1024});assert.equal(p.status,0,p.stderr);return {out:p.stdout,ms:performance.now()-start};};
+          const full=run('--format','json','--parser-root',rg), partial=run('--format','json'), text=run('--parser-root',rg);
+          const f=JSON.parse(full.out), p=JSON.parse(partial.out), code=f.files.find(x=>x.path==='core.mjs'), md=f.files.find(x=>x.path==='SRS.md');
+          assert.equal(f.parser,'Acorn 8.19.0');assert.equal(p.files.find(x=>x.path==='core.mjs').head.status,'UNKNOWN');
+          assert.equal(p.files.find(x=>x.path==='SRS.md').head.status,md.head.status);
+          const copies=code.head.units.filter(u=>u.name==='sameHead');assert.equal(copies.length,2);
+          assert.ok(f.duplicates.some(g=>copies.every(c=>g.head.includes(c.id))));
+          assert.ok(f.deltas.some(d=>d.kind==='add'&&d.head===copies[1].id));
+          assert.ok(f.deltas.some(d=>d.kind==='add'&&md.head.units.some(u=>u.id===d.head&&u.kind==='paragraph')));
+          const records=text.out.split('\n');
+          assert.equal(records.filter(x=>x.startsWith('FILE ')).length,f.files.length);
+          assert.equal(records.filter(x=>x.startsWith('DELTA ')).length,f.deltas.length);
+          assert.equal(records.filter(x=>x.startsWith('REPEAT ')).length,f.duplicates.length);
+          for(const file of f.files){assert.ok(text.out.includes('FILE '+JSON.stringify(file.path)+' '+file.kind));for(const side of [file.base,file.head]){assert.ok(text.out.includes('units='+side.units.length));assert.ok(text.out.includes('residual='+side.residualBytes+' B'));}}
+          for(const copy of copies)assert.ok(text.out.includes('['+copy.start+','+copy.end+')'));
+          assert.ok(Buffer.byteLength(text.out)<5000);
+          assert.equal(run('--parser-root',rg).out,text.out);
+          assert.match(run().out,/UNKNOWN: no explicit --parser-root/);
+          console.log('COMPACT_TEXT_BEGIN\n'+text.out+'COMPACT_TEXT_END');
+          assert.equal(run('--format','json','--parser-root',rg).out,full.out);
+          assert.equal(git(dir,'status','--porcelain'),'');
+          // Native installed-CLI counterexamples; no alternate matcher.
+          const probe=(name,before,after,expect)=>{
+            writeFileSync(join(dir,'order.mjs'),before);const base=commit(name+' BASE');
+            writeFileSync(join(dir,'order.mjs'),after);const head=commit(name+' HEAD');
+            const invoke=(...args)=>{const p=spawnSync(process.execPath,[cli,'review-content','--base',base,'--head',head,'--parser-root',rg,...args],{cwd:dir,encoding:'utf8'});assert.equal(p.status,0,p.stderr);return p.stdout;};
+            const raw=invoke('--format','json'),r=JSON.parse(raw),txt=invoke();
+            expect(r,txt);
+            assert.equal(invoke('--format','json'),raw);assert.equal(invoke(),txt);
+            console.log('P2_NATIVE '+JSON.stringify({name,base,baseTree:git(dir,'rev-parse',base+'^{tree}'),head,headTree:git(dir,'rev-parse',head+'^{tree}'),deltas:r.deltas,text:txt}));
+          };
+          const a='console.log(1);\nconsole.log(2);\n',b2='console.log(2);\nconsole.log(1);\n';
+          assert.equal(execFileSync(process.execPath,['--input-type=module','-e',a],{encoding:'utf8'}),'1\n2\n');
+          assert.equal(execFileSync(process.execPath,['--input-type=module','-e',b2],{encoding:'utf8'}),'2\n1\n');
+          probe('A',a,b2,(r,t)=>{assert.equal(r.deltas.filter(d=>d.kind==='move'&&d.reason==='relative order changed').length,2);assert.match(t,/relative order changed/);});
+          probe('B','{function f(){}}\n{}\n','{}\n{function f(){}}\n',(r,t)=>{assert.ok(r.deltas.some(d=>d.kind==='move'));assert.match(t,/DELTA move/);});
+          probe('INSERT',a,'console.log(0);\n'+a,(r,t)=>{assert.deepEqual(r.deltas.map(d=>d.kind),['add']);assert.doesNotMatch(t,/relative order changed/);});
+          probe('AMBIGUOUS','function outer(){ {let a=1;function f(){}} {let b=2;} }\n','function outer(){ {let a=1;} {let b=2;function f(){}} }\n',(r,t)=>{assert.ok(r.deltas.some(d=>d.kind==='UNKNOWN'&&d.reason==='ambiguous parent occurrence correspondence'));assert.match(t,/DELTA UNKNOWN/);});
+          const sum=side=>({bytes:side.bytes,units:side.units.length,analyzed:side.analyzedBytes,residual:side.residualBytes});
+          console.log('PACKED_REVIEW_RESULT',JSON.stringify({base:b,baseTree:git(dir,'rev-parse',b+'^{tree}'),head,headTree:git(dir,'rev-parse',head+'^{tree}'),core:[sum(code.base),sum(code.head)],md:[sum(md.base),sum(md.head)],duplicates:f.duplicates.length,signals:f.deltas.length,parser:f.parser,withoutParser:p.parser,exactRepeat:true,textRecords:records.length,jsonBytes:Buffer.byteLength(full.out),textBytes:Buffer.byteLength(text.out),fullMs:full.ms,partialMs:partial.ms,toolRuntimeDeps:packageJson.dependencies,notes:'exact HTML_DBMS bytes copied to .mjs fixture to explicitly declare module goal; not an actual consumer edit'}));
+          JS
