@@ -381,11 +381,13 @@ test("#874 slice 2 self-host: real RepoGuard README and JS, exact check remains 
   console.log("SELF_HOST_SLICE2 "+JSON.stringify({base,baseTree:git("rev-parse",base+"^{tree}"),head,headTree:git("rev-parse",head+"^{tree}"),oldCheck:old.stdout.trim(),fileBasis:basis,added:w.name,format:formattedUnit.name,readme:"declared generated",typescript:"UNKNOWN",targets:r.grounds.targets.length}));
 }));
 
-test("#874 slice 2 missing non-provenance requirement target makes local index incomplete",()=>fixture(({put,commit,run})=>{
+test("#874 slice 2 missing non-provenance requirement target makes local index incomplete",()=>fixture(({dir,put,commit,run})=>{
   put("data.json",'{"stable":7}');put(reqPath("A"),req("A",[link("implemented_by",docRef)]));const base=commit();
   put(reqPath("A"),req("A",[]));put(reqPath("C"),req("C",[link("depends_on",{kind:"requirement",id:"missing"})]));put("constructor","unowned path");
   const head=commit(),g=grounds(run,base,head);
   assert.equal(g.head.complete,false);assert.ok(g.head.unresolved.some(x=>x.target.id==="missing"));
   assert.equal(g.targets.find(x=>x.target.pointer==="/stable").status,"UNKNOWN");
   assert.deepEqual(g.files.find(x=>x.path==="constructor").headOwners,[]);
+  const old=spawnSync(process.execPath,[cli,"--repo-root",dir,"check","--base",base,"--head",head,"--format","summary"],{cwd:dir,encoding:"utf8"});
+  assert.equal(old.status,1);assert.match(old.stdout,/RepoGuard check: RED/);assert.doesNotMatch(old.stderr,/not iterable/);
 }));
