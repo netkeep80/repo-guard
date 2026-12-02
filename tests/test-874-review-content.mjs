@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -52,7 +53,21 @@ function assertCoverage(side,bytes){
   for(const r of spans){assert.ok(r.start>=0&&r.end<=bytes.length&&r.start<=r.end);assert.ok(r.start<=covered,"unaccounted byte gap");covered=Math.max(covered,r.end);}
   assert.equal(covered,bytes.length);
   assert.equal(side.analyzedBytes+side.residualBytes,bytes.length);
-  for(const u of side.units)assert.equal(Buffer.from(bytes.subarray(u.start,u.end).toString()).length,u.end-u.start);
+  const expected=new Uint8Array(bytes.length);
+  for(const u of side.units){
+    const part=bytes.subarray(u.start,u.end);
+    assert.ok(Buffer.from(part.toString()).equals(part),"UTF-8 scalar boundaries");
+    assert.equal(createHash("sha256").update(part).digest("hex"),u.bytesHash);
+    expected.fill(1,u.start,u.end);
+  }
+  assert.equal(expected.reduce((a,b)=>a+b,0),side.analyzedBytes);
+  const residual=new Uint8Array(bytes.length);
+  for(const r of side.residual){
+    assert.equal(createHash("sha256").update(bytes.subarray(r.start,r.end)).digest("hex"),r.sha256);
+    for(let i=r.start;i<r.end;i++){assert.equal(expected[i],0);assert.equal(residual[i],0);residual[i]=1;}
+  }
+  assert.equal(residual.reduce((a,b)=>a+b,0),side.residualBytes);
+  for(let i=0;i<bytes.length;i++)assert.equal(expected[i]+residual[i],1);
 }
 test("#874 pinned JS observations distinguish occurrences, formatting, comments and ASI",()=>fixture(({put,commit,run})=>{
   const before="// 😀 кириллица\nfunction sameHead(a,b){return a===b;}\nfunction outer(){return 1;}\nfunction asi(){return 1;}\n";
@@ -92,4 +107,38 @@ test("#874 move/rename and ambiguous repeats remain tentative",()=>fixture(({put
   const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);const r=JSON.parse(p.stdout);
   assert.ok(r.deltas.some(d=>d.kind==="rename"&&d.tentative));
   assert.ok(r.deltas.some(d=>d.kind==="move"&&d.tentative));
+}));
+
+test("#874 ambiguous correspondence: two identical old occurrences and one new, no invented unique move",()=>fixture(({put,commit,run,dir})=>{
+  put("a.mjs","function same(){return 42;}\n");put("b.mjs","function same(){return 42;}\n");const base=commit();
+  rmSync(join(dir,"a.mjs"));rmSync(join(dir,"b.mjs"));put("c.mjs","function same(){return 42;}\n");const head=commit();
+  const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);const r=JSON.parse(p.stdout);
+  assert.equal(r.deltas.filter(d=>d.kind==="delete"&&d.ambiguous).length,2);
+  assert.equal(r.deltas.filter(d=>d.kind==="add"&&d.ambiguous).length,1);
+  assert.equal(r.deltas.filter(d=>d.kind==="move").length,0);
+}));
+test("#874 exact comment text and unparsed remainder are not formatting or complete",()=>fixture(({put,commit,run})=>{
+  const before="// 😀\nfunction f(){/*важно*/ return 1;}\n";
+  const after="// 😀\nfunction f(){/*другая норма*/ return 1;}\n";
+  put("code.mjs",before);put("doc.md","# title\n\nParagraph\n");const base=commit();
+  put("code.mjs",after);put("doc.md","# title\n\nParagraph\n\n"+String.fromCharCode(96).repeat(3)+"js\n😀\n");const head=commit();
+  const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);const r=JSON.parse(p.stdout);
+  const f=r.files.find(f=>f.path==="code.mjs");assertCoverage(f.base,Buffer.from(before));assertCoverage(f.head,Buffer.from(after));
+  const unit=f.head.units.find(u=>u.name==="f");
+  assert.ok(r.deltas.some(d=>d.kind==="modify"&&d.head===unit.id));
+  const doc=r.files.find(f=>f.path==="doc.md");
+  assert.equal(doc.head.status,"PARTIAL");
+  assert.ok(doc.head.notes.some(n=>n.includes("unclosed")));
+  assert.ok(doc.head.residualBytes>0);
+  assert.ok(r.deltas.some(d=>d.kind==="UNKNOWN"&&d.path==="doc.md"));
+}));
+test("#874 JS methods, anonymous arrow and exact explicit script goal",()=>fixture(({put,commit,run})=>{
+  put("package.json",'{"type":"commonjs"}');put("core.js","const before=1;\n");const base=commit();
+  const src="const item={m(){return '😀';}, get value(){return 2;}};\nconst f=()=>3;\n[1].map(x=>x+1);\nclass C{method(){return 4;}}\n";
+  put("core.js",src);const head=commit();const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);
+  const f=JSON.parse(p.stdout).files.find(f=>f.path==="core.js").head;
+  assert.equal(f.profile,"javascript-script");assertCoverage(f,Buffer.from(src));
+  assert.equal(f.units.filter(u=>u.kind==="method").length,3);
+  assert.equal(f.units.filter(u=>u.kind==="ArrowFunctionExpression").length,2);
+  assert.ok(f.units.some(u=>u.kind==="ArrowFunctionExpression"&&u.name===null));
 }));
