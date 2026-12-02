@@ -5,7 +5,11 @@ import { createRequire } from "node:module";
 import { isAbsolute, relative, resolve, sep, posix } from "node:path";
 import { acquireLocalSnapshot, resolveCommit } from "./local-compiler.mjs";
 import { runGit } from "./git.mjs";
-import { normalizeSnapshotTransition, type SnapshotObservation, type SnapshotEntry } from "./snapshot-transition.mjs";
+import type { SnapshotObservation, SnapshotEntry } from "./snapshot-transition.mjs";
+import { inspectCompiler } from "./compiler-core.mjs";
+import { createResourceResolver } from "./runtime/resource-resolver.mjs";
+import type { NativeRequirement, NativeResourceRef, NativeRelationPredicate } from "./runtime/canonical-requirements.mjs";
+import { isDeepStrictEqual } from "node:util";
 import { parseMarkdown } from "./markdown-parser.mjs";
 import { listMarkdownSections, readOwnedMarkdownBlock } from "./markdown-structure.mjs";
 import { parseProjectionCheckState } from "./projection-check.mjs";
@@ -290,8 +294,130 @@ function duplicates(base:Item[],head:Item[]) {
   return out;
 }
 
+// Advisory reverse index of declared native facts. No new closure or authority.
+type Inspection = ReturnType<typeof inspectCompiler>;
+type GroundFact = {
+  requirement: string; sourcePath: string; sourceBlob: string | null;
+  normativeDigest: string; lifecycle: NativeRequirement["lifecycle"];
+  source: NativeResourceRef; collection: boolean; via: string | null;
+  rooted: boolean; structuralRoot: boolean; authority: "UNKNOWN";
+  resolution: string;
+};
+type GroundGroup = { target: NativeResourceRef; role: NativeRelationPredicate; facts: GroundFact[] };
+const factKey=(x:GroundFact)=>JSON.stringify([x.requirement,x.source,x.collection,x.via]);
+const groupKey=(target:NativeResourceRef,role:NativeRelationPredicate)=>JSON.stringify([target,role]);
+const resourceRoles=new Set(["requires","implemented_by","verified_by","documents"]);
+function groundsIndex(snapshot:SnapshotObservation,state:Inspection["before"]) {
+  const entries=new Map(snapshot.entries.map(e=>[e.path,e]));
+  const native=state.native;
+  const resolver=state.requirements.ok?createResourceResolver({
+    repository:snapshot.repository,revision:snapshot.revision,requirements:state.requirements,
+    entries:snapshot.entries,readers:{[snapshot.repository]:(rev,path)=>rev===snapshot.revision&&entries.has(path)?snapshot.readBytes(path):null}
+  }):null;
+  const resolutions=new Map<string,{status:string;object:string|null;revision:string;value:unknown}>();
+  function resolveTarget(target:NativeResourceRef) {
+    const key=JSON.stringify(target),cached=resolutions.get(key);if(cached)return cached;
+    const external=target.kind==="external_document";
+    const path=target.kind==="requirement"?native.index[target.id]?.source.path:target.path;
+    const entry=!external&&path?entries.get(path):undefined;
+    let status="UNKNOWN: invalid native universe",value:unknown=null;
+    if(external)status="UNKNOWN: external exact reader unavailable";
+    else if(resolver) {
+      if(!entry)status="ABSENT";
+      else if(target.kind==="document"&&!regular(entry))status="UNKNOWN: document is not a regular file";
+      else {
+        const r=resolver.resolve(target,{durable:true});
+        if(!r.ok)status="UNKNOWN: "+r.error.code;
+        else {
+          status="RESOLVED";
+          // For a durable fragment compare its resolved value, not the whole file.
+          const observed=r.value as {value?:unknown;semantic?:{digest:string}};
+          value=target.kind==="document"?observed.value:target.kind==="requirement"?observed.semantic?.digest:[entry.mode,entry.object];
+        }
+      }
+    }
+    const result={status,object:entry?.object??null,revision:external?target.revision:snapshot.revision,value};
+    resolutions.set(key,result);return result;
+  }
+  const rooted=new Set(state.j2.rooted),index=new Map<string,GroundGroup>();
+  const root=(r:NativeRequirement)=>!r.relations.some(x=>x.predicate==="derives_from");
+  function add(r:NativeRequirement,source:NativeResourceRef,target:NativeResourceRef,role:NativeRelationPredicate,collection:boolean,via:string|null) {
+    const k=groupKey(target,role),g=index.get(k)??{target,role,facts:[]};
+    const targetStatus=resolveTarget(target).status;
+    const sourceStatus=source.kind==="artifact"?resolveTarget(source).status:"RESOLVED";
+    g.facts.push({requirement:r.id,sourcePath:r.source.path,sourceBlob:entries.get(r.source.path)?.object??null,
+      normativeDigest:r.semantic.digest,lifecycle:r.lifecycle,source,collection,via,rooted:rooted.has(r.id),structuralRoot:root(r),
+      authority:"UNKNOWN",resolution:sourceStatus==="RESOLVED"?targetStatus:sourceStatus});
+    index.set(k,g);
+  }
+  for(const r of native.requirements)for(const fact of r.relations)
+    add(r,fact.source,fact.target,fact.predicate,fact.collection===true,null);
+  // Existing validated collection expansion, not a second manifest parser.
+  for(const collection of state.j1.collections){
+    const r=native.index[collection.owner];if(!r)continue;
+    for(const path of collection.members)add(r,{kind:"requirement",id:r.id},{kind:"artifact",path},collection.predicate as NativeRelationPredicate,true,collection.manifest);
+  }
+  for(const g of index.values())g.facts.sort((a,b)=>factKey(a).localeCompare(factKey(b),"en"));
+  const complete=state.requirements.ok&&state.j2.ok&&state.j1.errors.length===0;
+  // J1 unjustified paths are not malformed graph data; last-edge loss may leave one.
+  return {index,resolveTarget,entries,complete,errors:{native:native.errors,lowering:state.requirements.errors,j2:state.j2.errors,unrooted:state.j2.unrooted,j1:state.j1.errors}};
+}
+function reviewGrounds(inspected:Inspection,changedPaths:Set<string>) {
+  const {before,after,structural,report}=inspected;
+  const b=groundsIndex(structural.base,before),h=groundsIndex(structural.head,after);
+  const affected=new Set(report.j3.affectedRequirements);
+  const describe=(r:NativeRequirement|undefined,index:ReturnType<typeof groundsIndex>,state:Inspection["before"])=>r?{
+    path:r.source.path,blob:index.entries.get(r.source.path)?.object??null,digest:r.semantic.digest,normative:r.normative,
+    lifecycle:r.lifecycle,relations:r.relations,constraints:r.constraints,rooted:state.j2.rooted.includes(r.id),
+    structuralRoot:!r.relations.some(x=>x.predicate==="derives_from"),authority:"UNKNOWN"
+  }:null;
+  const requirements=[];
+  for(const id of [...new Set([...Object.keys(before.native.index),...Object.keys(after.native.index)])].sort()){
+    const x=describe(before.native.index[id],b,before),y=describe(after.native.index[id],h,after);
+    const changes=!x?["add"]:!y?["delete"]:(["path","blob","digest","lifecycle","relations","constraints","rooted","structuralRoot"] as const)
+      .filter(k=>!isDeepStrictEqual(x[k],y[k])).map(k=>k==="digest"?"normative":k);
+    if(changes.length)affected.add(id);
+    if(changes.length||affected.has(id))requirements.push({id,changes,base:x,head:y});
+  }
+  const targets=[];
+  for(const k of [...new Set([...b.index.keys(),...h.index.keys()])].sort()){
+    const bg=b.index.get(k),hg=h.index.get(k),{target,role}=(bg??hg)!;
+    const base=bg?.facts??[],head=hg?.facts??[];
+    const bm=new Set(base.map(factKey)),hm=new Set(head.map(factKey));
+    const removed=base.filter(x=>!hm.has(factKey(x))),added=head.filter(x=>!bm.has(factKey(x)));
+    const retained=head.filter(x=>bm.has(factKey(x)));
+    if(!removed.length&&!added.length&&!(target.kind==="requirement"?affected.has(target.id):target.kind!=="external_document"&&changedPaths.has(target.path))
+      &&![...base,...head].some(x=>affected.has(x.requirement)))continue;
+    const br=b.resolveTarget(target),hr=h.resolveTarget(target);
+    const targetChanged=br.status==="RESOLVED"&&hr.status==="RESOLVED"?!isDeepStrictEqual(br.value,hr.value):
+      [br.status,hr.status].every(x=>x==="RESOLVED"||x==="ABSENT")?br.status!==hr.status:null;
+    const complete=b.complete&&h.complete&&[...base,...head].every(x=>x.rooted&&x.resolution==="RESOLVED");
+    const roleEligible=resourceRoles.has(role);
+    let status="DECLARED_UNCHANGED";
+    if(!complete||br.status.startsWith("UNKNOWN")||hr.status.startsWith("UNKNOWN"))status="UNKNOWN";
+    else if(removed.length&&hr.status==="ABSENT")status="TARGET_REMOVED";
+    else if(removed.length&&roleEligible&&base.length&&head.length===0&&hr.status==="RESOLVED")status="REVIEW_LAST_DECLARED_LOST";
+    else if(removed.length&&roleEligible&&retained.length)status="ALTERNATIVE_DECLARED_REMAINS";
+    else if(removed.length&&added.length)status="DECLARED_REPLACED";
+    else if(removed.length)status="DECLARED_REMOVED";
+    else if(added.length)status="DECLARED_ADDED";
+    else if(targetChanged||[...base,...head].some(x=>affected.has(x.requirement)))status="REVIEW_AFFECTED";
+    targets.push({target,role,scope:target.kind==="artifact"?"file":target.kind==="requirement"?"requirement":target.pointer?"fragment":"document",
+      status,targetChanged,baseResolution:br.status,headResolution:hr.status,
+      baseObject:br.object,headObject:hr.object,baseRevision:br.revision,headRevision:hr.revision,
+      base,head,removed,added,retained,purpose:"UNKNOWN",authority:"UNKNOWN"});
+  }
+  const paths=new Set(changedPaths);
+  for(const t of targets)if(t.target.kind==="artifact"||t.target.kind==="document")paths.add(t.target.path);
+  const files=[...paths].sort().map(path=>({path,baseOwners:before.j1.owners[path]??[],headOwners:after.j1.owners[path]??[],
+    scope:"file",intraContentPurpose:"UNKNOWN",authority:"UNKNOWN"}));
+  return {boundary:"observed declared facts by role and exact target; structural J2 roots and lifecycle are not independent acceptance; no semantic necessity or deletion authority",
+    base:{complete:b.complete,...b.errors},head:{complete:h.complete,...h.errors},requirements,targets,files};
+}
+
 export function reviewContent(baseInput:SnapshotObservation,headInput:SnapshotObservation,parser:Parser) {
-  const {base,head}=normalizeSnapshotTransition(baseInput.repository,baseInput,headInput);
+  const inspected=inspectCompiler({repository:baseInput.repository,base:baseInput,head:headInput,transition:{}});
+  const {base,head}=inspected.structural;
   const before=new Map(base.entries.map(e=>[e.path,e])),after=new Map(head.entries.map(e=>[e.path,e]));
   const p0=projectionReader(base,before),p1=projectionReader(head,after);
   const bItems:Item[]=[], hItems:Item[]=[];
@@ -340,7 +466,8 @@ export function reviewContent(baseInput:SnapshotObservation,headInput:SnapshotOb
   }
   const deltas=differences(bItems.filter(x=>!uncertain.has(x.path)),hItems.filter(x=>!uncertain.has(x.path)));
   for(const path of uncertain)deltas.push({kind:"UNKNOWN",path,reason:"partial or incompatible structural observations",semantic:"UNKNOWN"});
-  return {format:"repo-guard/content-review-v1",observer:"content-review-v1",repository:base.repository,base:base.revision,head:head.revision,baseTree:base.treeIdentity,headTree:head.treeIdentity,parser:parser.status,scope:"affected paths only; repeats exclude partial or incompatible paired paths; declared structural grammar; no semantic necessity or deletion authority",files,deltas,duplicates:duplicates(bItems.filter(x=>!uncertain.has(x.path)),hItems.filter(x=>!uncertain.has(x.path)))};
+  const grounds=reviewGrounds(inspected,new Set(files.map(x=>x.path)));
+  return {grounds,format:"repo-guard/content-review-v1",observer:"content-review-v1",repository:base.repository,base:base.revision,head:head.revision,baseTree:base.treeIdentity,headTree:head.treeIdentity,parser:parser.status,scope:"affected paths only; repeats exclude partial or incompatible paired paths; declared structural grammar; no semantic necessity or deletion authority",files,deltas,duplicates:duplicates(bItems.filter(x=>!uncertain.has(x.path)),hItems.filter(x=>!uncertain.has(x.path)))};
 }
 
 export async function runContentReview(roots:{repoRoot:string},args:string[]):Promise<number> {
@@ -355,7 +482,7 @@ export async function runContentReview(roots:{repoRoot:string},args:string[]):Pr
   const lines: string[] = [];
   if (format === "json") lines.push(JSON.stringify(report, null, 2));
   else {
-    const { files, deltas, duplicates, ...header } = report;
+    const { files, deltas, duplicates, grounds, ...header } = report;
     lines.push("RepoGuard content review " + JSON.stringify(header));
     const index = new Map<string, { path: string; unit: Unit }>();
     const location = (id: string | null) => {
@@ -393,6 +520,29 @@ export async function runContentReview(roots:{repoRoot:string},args:string[]):Pr
       for (const id of duplicate.base) lines.push("  BASE " + location(id));
       for (const id of duplicate.head) lines.push("  HEAD " + location(id));
     }
+    lines.push("GROUNDS " + grounds.boundary);
+    for(const label of ["base","head"] as const){
+      const g=grounds[label];
+      lines.push("  "+label.toUpperCase()+": "+(g.complete?"declared index complete":"UNKNOWN: incomplete declared index"));
+      if(!g.complete)lines.push("    "+JSON.stringify(g));
+    }
+    for(const r of grounds.requirements){
+      lines.push("REQUIREMENT "+JSON.stringify(r.id)+"; changes="+(r.changes.join(",")||"none; affected"));
+      for(const label of ["base","head"] as const){
+        const x=r[label];if(!x){lines.push("  "+label.toUpperCase()+": absent");continue;}
+        lines.push("  "+label.toUpperCase()+": "+JSON.stringify(x.path)+" digest="+x.digest+" lifecycle="+JSON.stringify(x.lifecycle)+" structuralRoot="+x.structuralRoot+" rooted="+x.rooted+" authority UNKNOWN");
+        if(r.changes.includes("normative")||r.changes.includes("add")||r.changes.includes("delete"))lines.push("    normative "+JSON.stringify(x.normative));
+        if(r.changes.includes("relations"))lines.push("    relations "+JSON.stringify(x.relations));
+        if(r.changes.includes("constraints"))lines.push("    constraints "+JSON.stringify(x.constraints));
+      }
+    }
+    for(const t of grounds.targets){
+      lines.push("GROUND "+t.status+" "+t.role+" "+JSON.stringify(t.target)+" scope="+t.scope+"; targetChanged="+t.targetChanged+"; BASE "+t.baseResolution+"; HEAD "+t.headResolution+"; purpose UNKNOWN");
+      for(const [label,facts] of [["BASE",t.base],["HEAD",t.head]] as const)
+        for(const f of facts)lines.push("  "+label+" "+f.requirement+" "+JSON.stringify(f.sourcePath)+" source="+JSON.stringify(f.source)+(f.via?" via "+JSON.stringify(f.via):"")+"; "+f.resolution+"; authority UNKNOWN");
+      if(t.removed.length||t.added.length)lines.push("  removed="+JSON.stringify(t.removed.map(x=>x.requirement))+" added="+JSON.stringify(t.added.map(x=>x.requirement))+" retained="+JSON.stringify(t.retained.map(x=>x.requirement)));
+    }
+    for(const f of grounds.files)if(f.baseOwners.length||f.headOwners.length)lines.push("FILE BASIS "+JSON.stringify(f.path)+" BASE "+JSON.stringify(f.baseOwners)+" HEAD "+JSON.stringify(f.headOwners)+"; file closure only; intra-content purpose UNKNOWN");
     lines.push("Full occurrence inventory and residual intervals: --format json");
     lines.push("Observed changed paths: " + files.length + "; deltas: " + deltas.length + "; repeat groups: " + duplicates.length);
   }
