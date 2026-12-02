@@ -200,3 +200,42 @@ test("#874 existing Projection ownership: exact hybrid interval, whole file and 
   const q=run(head,bad,"--format","json");assert.equal(q.status,0,q.stderr);const badFile=JSON.parse(q.stdout).files.find(f=>f.path==="hybrid.md").head;
   assert.match(badFile.ownership,/UNKNOWN/);assert.deepEqual(badFile.generatedRegions,[]);
 }));
+
+test("#874 P2-AUD-01 A: relative order of distinct statements is observable",()=>fixture(({put,commit,run})=>{
+  put("core.mjs","console.log(1);\nconsole.log(2);\n");const base=commit();
+  put("core.mjs","console.log(2);\nconsole.log(1);\n");const head=commit();
+  const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);
+  const r=JSON.parse(p.stdout);
+  assert.ok(r.deltas.some(d=>d.kind==="move"&&d.tentative&&d.reason==="relative order changed"),"statement order must not disappear");
+  assert.match(run(base,head,"--parser-root",root).stdout,/relative order changed/);
+}));
+test("#874 P2-AUD-01 B: equal block labels do not establish parent identity",()=>fixture(({put,commit,run})=>{
+  put("core.mjs","{function f(){}}\n{}\n");const base=commit();
+  put("core.mjs","{}\n{function f(){}}\n");const head=commit();
+  const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);
+  const r=JSON.parse(p.stdout);
+  assert.ok(r.deltas.some(d=>d.kind==="move"||d.kind==="UNKNOWN"),"scope movement must not disappear");
+  assert.match(run(base,head,"--parser-root",root).stdout,/DELTA (move|UNKNOWN)/);
+}));
+test("#874 P2-AUD-01 insertion shifts offsets without reordering",()=>fixture(({put,commit,run})=>{
+  put("core.mjs","console.log(1);\n{function f(){}}\nconsole.log(2);\n");const base=commit();
+  put("core.mjs","console.log(0);\nconsole.log(1);\n{function f(){}}\nconsole.log(2);\n");const head=commit();
+  const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);
+  const r=JSON.parse(p.stdout);assert.deepEqual(r.deltas.map(d=>d.kind),["add"]);
+}));
+test("#874 P2-AUD-01 ambiguous equal parent labels cannot hide changed membership",()=>fixture(({put,commit,run})=>{
+  put("core.mjs","function outer(){ {let a=1;function f(){}} {let b=2;} }\n");const base=commit();
+  put("core.mjs","function outer(){ {let a=1;} {let b=2;function f(){}} }\n");const head=commit();
+  const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);
+  const r=JSON.parse(p.stdout);assert.ok(r.deltas.some(d=>d.kind==="UNKNOWN"&&d.path==="core.mjs"||d.kind==="move"&&r.files[0].head.units.some(u=>u.id===d.head&&u.name==="f")));
+}));
+test("#874 P2-AUD-01 Markdown paragraph reorder and repeated heading scopes",()=>fixture(({put,commit,run})=>{
+  put("doc.md","# Root\n\nFirst.\n\nSecond.\n");const base=commit();
+  put("doc.md","# Root\n\nSecond.\n\nFirst.\n");const head=commit();
+  const r=JSON.parse(run(base,head,"--format","json").stdout);
+  assert.ok(r.deltas.some(d=>d.kind==="move"&&d.reason==="relative order changed"));
+  put("doc.md","# Same\n\nFirst.\n\n# Same\n\nSecond.\n");const b=commit();
+  put("doc.md","# Same\n\nSecond.\n\n# Same\n\nFirst.\n");const h=commit();
+  const q=JSON.parse(run(b,h,"--format","json").stdout);
+  assert.ok(q.deltas.some(d=>d.kind==="UNKNOWN"||d.kind==="move"));
+}));
