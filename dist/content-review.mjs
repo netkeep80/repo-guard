@@ -343,7 +343,7 @@ export function reviewContent(baseInput, headInput, parser) {
         deltas.push({ kind: "UNKNOWN", path, reason: "partial or incompatible structural observations", semantic: "UNKNOWN" });
     return { format: "repo-guard/content-review-v1", observer: "content-review-v1", repository: base.repository, base: base.revision, head: head.revision, baseTree: base.treeIdentity, headTree: head.treeIdentity, parser: parser.status, scope: "affected paths only; declared structural grammar; no semantic necessity or deletion authority", files, deltas, duplicates: duplicates(bItems, hItems) };
 }
-export function runContentReview(roots, args) {
+export async function runContentReview(roots, args) {
     const option = (name) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
     const b = option("--base"), h = option("--head"), format = option("--format") ?? "text";
     if (!b || !h)
@@ -354,18 +354,22 @@ export function runContentReview(roots, args) {
     const base = resolveCommit(root, b), head = resolveCommit(root, h), repository = "local/repository";
     const parser = loadParser(option("--parser-root"), root);
     const report = reviewContent(acquireLocalSnapshot(root, repository, base), acquireLocalSnapshot(root, repository, head), parser);
+    const lines = [];
     if (format === "json")
-        console.log(JSON.stringify(report, null, 2));
+        lines.push(JSON.stringify(report, null, 2));
     else {
         const { files, deltas, duplicates, ...header } = report;
-        console.log("RepoGuard content review " + JSON.stringify(header));
+        lines.push("RepoGuard content review " + JSON.stringify(header));
         for (const file of files)
-            console.log("FILE " + JSON.stringify(file));
+            lines.push("FILE " + JSON.stringify(file));
         for (const delta of deltas)
-            console.log("DELTA " + JSON.stringify(delta));
+            lines.push("DELTA " + JSON.stringify(delta));
         for (const duplicate of duplicates)
-            console.log("REPEAT " + JSON.stringify(duplicate));
-        console.log("Observed changed paths: " + files.length + "; deltas: " + deltas.length + "; repeat groups: " + duplicates.length);
+            lines.push("REPEAT " + JSON.stringify(duplicate));
+        lines.push("Observed changed paths: " + files.length + "; deltas: " + deltas.length + "; repeat groups: " + duplicates.length);
     }
+    await new Promise((resolve, reject) => {
+        process.stdout.write(lines.join("\n") + "\n", error => error ? reject(error) : resolve());
+    });
     return 0;
 }

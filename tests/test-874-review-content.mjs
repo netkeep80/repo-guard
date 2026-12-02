@@ -14,7 +14,7 @@ function fixture(fn) {
   const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   const put = (p, s) => { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir,p),s); };
   const commit = () => { git("add", "-A"); git("-c","user.name=Review","-c","user.email=review@example.invalid","-c","commit.gpgsign=false","commit","-qm","fixture"); return git("rev-parse","HEAD"); };
-  const run = (base, head, ...args) => spawnSync(process.execPath,[cli,"--repo-root",dir,"review-content","--base",base,"--head",head,...args],{cwd:dir,encoding:"utf8"});
+  const run = (base, head, ...args) => spawnSync(process.execPath,[cli,"--repo-root",dir,"review-content","--base",base,"--head",head,...args],{cwd:dir,encoding:"utf8",maxBuffer:8*1024*1024});
   try { git("init","-q"); return fn({dir,git,put,commit,run}); }
   finally { rmSync(dir,{recursive:true,force:true}); }
 }
@@ -141,4 +141,16 @@ test("#874 JS methods, anonymous arrow and exact explicit script goal",()=>fixtu
   assert.equal(f.units.filter(u=>u.kind==="method").length,3);
   assert.equal(f.units.filter(u=>u.kind==="ArrowFunctionExpression").length,2);
   assert.ok(f.units.some(u=>u.kind==="ArrowFunctionExpression"&&u.name===null));
+}));
+
+test("#874 large reports fully flush both formats to piped stdout",()=>fixture(({put,commit,run})=>{
+  const before=Array.from({length:300},(_,i)=>"function f"+i+"(){return "+i+";}\n").join("");
+  put("core.mjs",before);const base=commit();
+  put("core.mjs",before+"function extra(){return 42;}\n");const head=commit();
+  const p=run(base,head,"--format","json","--parser-root",root);assert.equal(p.status,0,p.stderr);
+  assert.ok(Buffer.byteLength(p.stdout)>150000);
+  const r=JSON.parse(p.stdout);assert.equal(r.files[0].head.units.filter(u=>u.kind==="FunctionDeclaration").length,301);
+  const text=run(base,head,"--parser-root",root);assert.equal(text.status,0,text.stderr);
+  assert.match(text.stdout,/Observed changed paths: 1; deltas: 1; repeat groups: 0\n$/);
+  assert.deepEqual(JSON.parse(text.stdout.split("\n").find(x=>x.startsWith("FILE ")).slice(5)),r.files[0]);
 }));
