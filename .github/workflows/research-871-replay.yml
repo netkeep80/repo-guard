@@ -11,20 +11,31 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 2cc8cec69a8e397bc5786d3580363a9d251a625f
+          ref: 14a4a53926d96cf87761ba36631e47570bcffab9
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
+      - name: Regenerate existing projections
+        run: |
+          node --input-type=module - <<'JS'
+          import {renderDocumentation,expectedProjectionState,verifyDocumentation} from './scripts/self-host-docs.mjs';
+          import {writeFileSync} from 'node:fs';
+          const outputs=renderDocumentation();
+          writeFileSync('README.md',outputs['repo-guard.docs.readme']);
+          writeFileSync('docs/cli-reference.md',outputs['repo-guard.docs.cli-reference']);
+          writeFileSync('.repo-guard/projections.json',JSON.stringify(expectedProjectionState(),null,2)+'\n');
+          if(!verifyDocumentation())throw Error('documentation not current');
+          JS
       - run: node --test --test-reporter=tap tests/test-874-review-content.mjs
       - name: Transfer exact generated dist bytes
         run: |
           python3 - <<'PY'
           import subprocess,json,base64,hashlib
           from pathlib import Path
-          p=['dist/compiler-core.mjs','dist/content-review.mjs']
+          p=['dist/compiler-core.mjs','dist/content-review.mjs','README.md','docs/cli-reference.md','.repo-guard/projections.json']
           changed=subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],text=True).splitlines()
           print('GENERATED_PATHS',changed)
           assert sorted(x[3:] for x in changed)==sorted(p),changed
