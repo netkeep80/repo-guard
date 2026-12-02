@@ -47,6 +47,7 @@ jobs:
           import assert from 'node:assert/strict';
           import {execFileSync,spawnSync} from 'node:child_process';
           import {resolve,join} from 'node:path';
+          import {openSync,closeSync,readFileSync} from 'node:fs';
           import {createHash} from 'node:crypto';
           import {performance} from 'node:perf_hooks';
           const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:64*1024*1024}).trim();
@@ -61,7 +62,7 @@ jobs:
           for(const [repo,caseId,b,h,expected,bt,ht] of pairs){
             const cwd=resolve('repos',repo);
             assert.equal(git(cwd,'rev-parse',b+'^{tree}'),bt);assert.equal(git(cwd,'rev-parse',h+'^{tree}'),ht);
-            const invoke=tool=>{const t=performance.now();const p=spawnSync(process.execPath,[join(tool,'dist/repo-guard.mjs'),'--repo-root',cwd,'check','--base',b,'--head',h,'--format','json'],{cwd,encoding:'utf8',maxBuffer:64*1024*1024});assert.ifError(p.error);assert.equal(p.stderr,'');return {status:p.status,report:JSON.parse(p.stdout),digest:sha(p.stdout),ms:performance.now()-t};};
+            const invoke=tool=>{const t=performance.now(),out=join(process.env.RUNNER_TEMP,'check-output.json'),fd=openSync(out,'w');let p;try{p=spawnSync(process.execPath,[join(tool,'dist/repo-guard.mjs'),'--repo-root',cwd,'check','--base',b,'--head',h,'--format','json'],{cwd,encoding:'utf8',stdio:['ignore',fd,'pipe']});}finally{closeSync(fd)}assert.ifError(p.error);assert.equal(p.stderr,'');const raw=readFileSync(out);return {status:p.status,report:JSON.parse(raw.toString('utf8')),digest:sha(raw),ms:performance.now()-t};};
             const a=invoke(old),c=invoke(rg);
             const exact=a.status===c.status&&a.digest===c.digest;
             const row={repo,caseId,base:b,baseTree:bt,head:h,headTree:ht,expected,oldExit:a.status,newExit:c.status,oldDigest:a.digest,newDigest:c.digest,oldMs:a.ms,newMs:c.ms,oldOk:a.report.ok,newOk:c.report.ok,j1:c.report.j1,j2:c.report.j2,changed:c.report.j3.changed,diagnostics:c.report.diagnostics.length,exact};
