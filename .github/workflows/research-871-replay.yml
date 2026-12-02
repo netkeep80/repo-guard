@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 3fbf7286f01eddc8d203a5be5cd29a8d5b993270
+          ref: 511634d3b3c89de055d09b617537ee8e43960981
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -35,7 +35,7 @@ jobs:
           python3 - <<'PY'
           import subprocess,json,base64,hashlib
           from pathlib import Path
-          p=['dist/content-review.mjs']
+          p=['dist/content-review.mjs','dist/runtime/transition-closure.mjs']
           changed=subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],text=True).splitlines()
           print('GENERATED_PATHS',changed)
           assert sorted(x[3:] for x in changed)==sorted(p),changed
