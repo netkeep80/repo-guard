@@ -10,7 +10,7 @@ import {
 
 const sha40 = /^[0-9a-f]{40}$/;
 
-function resolveCommit(root: string, ref: string): string {
+export function resolveCommit(root: string, ref: string): string {
   if (!sha40.test(ref)) throw new Error("Git revision must be a literal lowercase 40-hex commit SHA");
   const resolved = runGit(["rev-parse", "--verify", ref + "^{commit}"], { cwd: root }).trim();
   if (!sha40.test(resolved)) throw new Error("Git revision is not an exact SHA-1 commit");
@@ -126,7 +126,7 @@ function localObservations(repository: string, base: string, head: string, raw: 
   }));
 }
 
-function acquireLocalSnapshot(root: string, repository: string, revision: string): CompilerSnapshotObservation {
+export function acquireLocalSnapshot(root: string, repository: string, revision: string): CompilerSnapshotObservation {
   const entries = listTrackedEntriesAtRef(revision, root);
   const tracked = new Set(entries.map(entry => entry.path));
   const treeIdentity = runGit(["rev-parse", "--verify", revision + "^{tree}"], { cwd: root }).trim();
