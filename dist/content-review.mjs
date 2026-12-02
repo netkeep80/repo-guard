@@ -341,7 +341,7 @@ export function reviewContent(baseInput, headInput, parser) {
     const deltas = differences(bItems.filter(x => !uncertain.has(x.path)), hItems.filter(x => !uncertain.has(x.path)));
     for (const path of uncertain)
         deltas.push({ kind: "UNKNOWN", path, reason: "partial or incompatible structural observations", semantic: "UNKNOWN" });
-    return { format: "repo-guard/content-review-v1", observer: "content-review-v1", repository: base.repository, base: base.revision, head: head.revision, baseTree: base.treeIdentity, headTree: head.treeIdentity, parser: parser.status, scope: "affected paths only; declared structural grammar; no semantic necessity or deletion authority", files, deltas, duplicates: duplicates(bItems, hItems) };
+    return { format: "repo-guard/content-review-v1", observer: "content-review-v1", repository: base.repository, base: base.revision, head: head.revision, baseTree: base.treeIdentity, headTree: head.treeIdentity, parser: parser.status, scope: "affected paths only; repeats exclude partial or incompatible paired paths; declared structural grammar; no semantic necessity or deletion authority", files, deltas, duplicates: duplicates(bItems.filter(x => !uncertain.has(x.path)), hItems.filter(x => !uncertain.has(x.path))) };
 }
 export async function runContentReview(roots, args) {
     const option = (name) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
@@ -360,12 +360,53 @@ export async function runContentReview(roots, args) {
     else {
         const { files, deltas, duplicates, ...header } = report;
         lines.push("RepoGuard content review " + JSON.stringify(header));
-        for (const file of files)
-            lines.push("FILE " + JSON.stringify(file));
-        for (const delta of deltas)
-            lines.push("DELTA " + JSON.stringify(delta));
-        for (const duplicate of duplicates)
-            lines.push("REPEAT " + JSON.stringify(duplicate));
+        const index = new Map();
+        const location = (id) => {
+            if (!id)
+                return "-";
+            const { path, unit } = index.get(id);
+            return JSON.stringify(path) + " [" + unit.start + "," + unit.end + ") " +
+                [...unit.parents, unit.kind + (unit.name === null ? "" : ":" + unit.name)].map(x => JSON.stringify(x)).join("/");
+        };
+        for (const file of files) {
+            lines.push("FILE " + JSON.stringify(file.path) + " " + file.kind);
+            for (const label of ["base", "head"]) {
+                const side = file[label];
+                if (!side) {
+                    lines.push("  " + label.toUpperCase() + ": absent");
+                    continue;
+                }
+                for (const unit of side.units)
+                    index.set(unit.id, { path: file.path, unit });
+                const coverage = side.bytes === null ? "blob bytes unavailable" :
+                    side.analyzedBytes + "/" + side.bytes + " B observed; residual=" + side.residualBytes + " B (" + side.residual.length + " ranges)";
+                lines.push("  " + label.toUpperCase() + ": " + side.mode + " " + side.blob + " " + side.status + " " + side.profile +
+                    "; units=" + side.units.length + "; " + coverage);
+                for (const note of side.notes)
+                    lines.push("    " + note);
+                lines.push("    ownership: " + side.ownership);
+                for (const r of side.generatedRegions)
+                    lines.push("    declared " + r.state + " " + JSON.stringify(r.projectionId) + " [" + r.start + "," + r.end + ")");
+                if (side.bytes !== null && side.generatedRegions.length)
+                    lines.push("    outside declared intervals=" + (side.bytes - side.generatedRegions.reduce((n, r) => n + r.end - r.start, 0)) + " B");
+            }
+        }
+        for (const delta of deltas) {
+            if (delta.kind === "UNKNOWN")
+                lines.push("DELTA UNKNOWN " + JSON.stringify(delta.path) + ": " + delta.reason);
+            else
+                lines.push("DELTA " + delta.kind + " BASE " + location(delta.base) + " -> HEAD " + location(delta.head) +
+                    (delta.tentative ? "; tentative" : "") + (delta.ambiguous ? "; ambiguous" : "") +
+                    (delta.byteChanged === undefined ? "" : "; byteChanged=" + delta.byteChanged) + "; semantic UNKNOWN");
+        }
+        for (const duplicate of duplicates) {
+            lines.push("REPEAT BASE=" + duplicate.base.length + " HEAD=" + duplicate.head.length + "; " + duplicate.meaning);
+            for (const id of duplicate.base)
+                lines.push("  BASE " + location(id));
+            for (const id of duplicate.head)
+                lines.push("  HEAD " + location(id));
+        }
+        lines.push("Full occurrence inventory and residual intervals: --format json");
         lines.push("Observed changed paths: " + files.length + "; deltas: " + deltas.length + "; repeat groups: " + duplicates.length);
     }
     await new Promise((resolve, reject) => {
