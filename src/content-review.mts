@@ -539,10 +539,10 @@ export async function runContentReview(roots:{repoRoot:string},args:string[]):Pr
     for(const t of grounds.targets){
       lines.push("GROUND "+t.status+" "+t.role+" "+JSON.stringify(t.target)+" scope="+t.scope+"; targetChanged="+t.targetChanged+"; BASE "+t.baseResolution+"; HEAD "+t.headResolution+"; purpose UNKNOWN");
       for(const [label,facts] of [["BASE",t.base],["HEAD",t.head]] as const)
-        for(const f of facts)lines.push("  "+label+" "+f.requirement+" "+JSON.stringify(f.sourcePath)+" source="+JSON.stringify(f.source)+(f.via?" via "+JSON.stringify(f.via):"")+"; "+f.resolution+"; authority UNKNOWN");
+        for(const f of facts)lines.push("  "+label+" "+f.requirement+" "+JSON.stringify(f.sourcePath)+" source="+JSON.stringify(f.source)+(f.via?" via "+JSON.stringify(f.via):"")+(f.collection?"; collection":"")+"; "+f.resolution+"; authority UNKNOWN");
       if(t.removed.length||t.added.length)lines.push("  removed="+JSON.stringify(t.removed.map(x=>x.requirement))+" added="+JSON.stringify(t.added.map(x=>x.requirement))+" retained="+JSON.stringify(t.retained.map(x=>x.requirement)));
     }
-    for(const f of grounds.files)if(f.baseOwners.length||f.headOwners.length)lines.push("FILE BASIS "+JSON.stringify(f.path)+" BASE "+JSON.stringify(f.baseOwners)+" HEAD "+JSON.stringify(f.headOwners)+"; file closure only; intra-content purpose UNKNOWN");
+    for(const f of grounds.files)lines.push("FILE BASIS "+JSON.stringify(f.path)+" BASE "+JSON.stringify(f.baseOwners)+" HEAD "+JSON.stringify(f.headOwners)+"; file closure only; intra-content purpose UNKNOWN");
     lines.push("Full occurrence inventory and residual intervals: --format json");
     lines.push("Observed changed paths: " + files.length + "; deltas: " + deltas.length + "; repeat groups: " + duplicates.length);
   }
