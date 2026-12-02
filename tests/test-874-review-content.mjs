@@ -423,3 +423,37 @@ test("#874 integral: compact text lists unchanged affected targets without repea
   assert.match(txt,/new obligation A/);
   assert.equal(run(base,head).stdout,txt);
 }));
+
+test("#877 summary: exact requirement fields, unchanged targets, unpaired paragraphs and UNKNOWN",()=>fixture(({put,commit,run})=>{
+  put("doc.md","# Root\n\nOld paragraph.\n");
+  put("unparsed.cjs","module.exports=1;");
+  put("data.json",'{"stable":7}');
+  put(reqPath("A"),req("A",[link("implemented_by",docRef)],"old obligation"));
+  put(reqPath("B"),req("B",[link("implemented_by",docRef)]));const base=commit();
+  put("doc.md","# Root\n\nNew paragraph.\n");put("unparsed.cjs","module.exports=2;");
+  put(reqPath("A"),req("A",[link("implemented_by",docRef)],"new obligation"));const head=commit();
+  const r=JSON.parse(run(base,head,"--format","json").stdout);
+  const x=run(base,head,"--format","summary");assert.equal(x.status,0,x.stderr);
+  assert.ok(x.stdout.includes(base)&&x.stdout.includes(head));
+  assert.match(x.stdout,/REQUIREMENT "A".*normative.*relations unchanged/);
+  assert.ok(x.stdout.includes(JSON.stringify(reqPath("A"))));
+  assert.match(x.stdout,/Markdown paragraphs: add=1 delete=1; documents=1; not paired/);
+  assert.match(x.stdout,/UNKNOWN: /);assert.match(x.stdout,/unknown sides=/);
+  assert.ok(x.stdout.includes("--format text")&&x.stdout.includes("--format json"));
+  assert.equal(run(base,head,"--format","summary").stdout,x.stdout);
+  assert.equal(run(base,head).stdout,run(base,head,"--format","text").stdout);
+  assert.equal(r.deltas.filter(d=>d.kind==="add").length,1);
+}));
+test("#877 summary: last, alternative, incomplete index and empty observation remain distinct",()=>fixture(({put,commit,run})=>{
+  put("data.json",'{"stable":7}');put(reqPath("A"),req("A",[link("implemented_by",docRef)]));
+  put(reqPath("B"),req("B",[link("implemented_by",docRef)]));const base=commit();
+  put(reqPath("A"),req("A",[]));const middle=commit();
+  const summary=(b,h)=>{const x=run(b,h,"--format","summary");assert.equal(x.status,0,x.stderr);return x.stdout;};
+  assert.match(summary(base,middle),/ALTERNATIVE_DECLARED_REMAINS.*implemented_by.*\/stable/);
+  put(reqPath("B"),req("B",[]));const head=commit();
+  assert.match(summary(middle,head),/REVIEW_LAST_DECLARED_LOST.*implemented_by.*\/stable/);
+  put(reqPath("broken"),"{not json");const bad=commit();
+  const txt=summary(middle,bad);
+  assert.match(txt,/HEAD incomplete/);assert.doesNotMatch(txt,/GROUND REVIEW_LAST_DECLARED_LOST /);
+  assert.match(summary(head,head),/not a completeness or semantic verdict/);
+}));
