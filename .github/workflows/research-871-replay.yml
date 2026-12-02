@@ -1,165 +1,36 @@
-name: Research 874 integral practical cost and accepted controls
+name: Research 874 integral minimization native build
 on:
   push:
     branches: [research/871-native-replay]
 permissions:
   contents: read
 jobs:
-  cost:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 4564944b0e1620c50476b67f29ae9d5b1612d799
-          path: rg
-          persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          ref: 6054673286313b128686865946a53e4d2699ce47
-          path: pre
-          persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          ref: 5a484bd3c9fdb74b3d7409df78951fab45083430
-          path: first
-          persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          repository: netkeep80/html_dbms
-          ref: 5c624bb45e9affacf70ccc9edc0163af0898776f
-          path: consumer
+          ref: 7a1eb504cabb17d415fee2a49cbcaacb97b8232e
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-      - name: Exact toolchain and setup cost
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - run: node --test --test-reporter=tap tests/test-874-review-content.mjs
+      - name: Transfer exact generated dist bytes
         run: |
-          /usr/bin/time -f 'SETUP wall_s=%e maxRSS_KiB=%M' npm ci --ignore-scripts --no-audit --no-fund --prefix rg
-          cmp pre/package-lock.json rg/package-lock.json
-          cmp first/package-lock.json rg/package-lock.json
-          ln -s "$PWD/rg/node_modules" pre/node_modules
-          ln -s "$PWD/rg/node_modules" first/node_modules
-          du -sk rg/node_modules/acorn
-          wc -c rg/package-lock.json
-      - name: Practical review, bounded controls and paired compute cost
-        run: |
-          node --input-type=module - <<'JS'
-          import assert from 'node:assert/strict';
-          import {execFileSync,spawnSync} from 'node:child_process';
-          import {mkdirSync,writeFileSync,readFileSync,openSync,closeSync,statSync} from 'node:fs';
-          import {resolve,join} from 'node:path';
-          import {performance} from 'node:perf_hooks';
-          import {createHash} from 'node:crypto';
-          import {createRequire} from 'node:module';
-          import {pathToFileURL} from 'node:url';
-          const rg=resolve('rg'),pre=resolve('pre'),first=resolve('first'),consumer=resolve('consumer'),tmp=process.env.RUNNER_TEMP;
-          const require=createRequire(join(rg,'package.json')),acorn=require('acorn'),yaml=require('yaml');
-          const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:64*1024*1024}).trim();
-          const gitRaw=(cwd,...args)=>execFileSync('git',args,{cwd,maxBuffer:64*1024*1024});
-          const out=(key,x)=>console.log(key,JSON.stringify(x));
-          for(const [d,sha,tree] of [[rg,'4564944b0e1620c50476b67f29ae9d5b1612d799','6d57db0107d36ee1608441e040b42a09f85f21fc'],[first,'5a484bd3c9fdb74b3d7409df78951fab45083430','6aba420dabdda6daef9552e199840e44982e0b8c'],[pre,'6054673286313b128686865946a53e4d2699ce47','a85617dbd8f27e9e9d64534638c11f98036f6f27']]){assert.equal(git(d,'rev-parse','HEAD'),sha);assert.equal(git(d,'rev-parse','HEAD^{tree}'),tree);}
-          assert.equal(acorn.version,'8.19.0');
-          const blob=x=>createHash('sha1').update('blob '+x.length+'\0').update(x).digest('hex');
-          const core=readFileSync(join(consumer,'src/core.js')),doc=readFileSync(join(consumer,'docs/SRS.md'));
-          assert.equal(blob(core),'a34a9946cde1d33adbad18ff3f453495d6966b3c');assert.equal(blob(doc),'34719459db59e50417036a907e5b88807926bcea');
-          const init=name=>{const d=join(tmp,name);mkdirSync(d);git(d,'init','-q');return d;};
-          const put=(d,p,v)=>{mkdirSync(resolve(join(d,p),'..'),{recursive:true});writeFileSync(join(d,p),v);};
-          const commit=(d,msg)=>{git(d,'add','-A');execFileSync('git',['-c','user.name=Review','-c','user.email=review@example.invalid','-c','commit.gpgsign=false','commit','-qm',msg],{cwd:d,env:{...process.env,GIT_AUTHOR_DATE:'2000-01-01T00:00:00Z',GIT_COMMITTER_DATE:'2000-01-01T00:00:00Z'}});return git(d,'rev-parse','HEAD');};
-          const sha=x=>createHash('sha256').update(x).digest('hex');
-          function run(tool,d,b,h,format='json',command='review-content'){
-            const output=join(tmp,'review-output'),metrics=join(tmp,'review-metrics'),fd=openSync(output,'w'),start=performance.now();let p;
-            try{p=spawnSync('/usr/bin/time',['-f','%M','-o',metrics,process.execPath,join(tool,'dist/repo-guard.mjs'),'--repo-root',d,command,'--base',b,'--head',h,'--format',format,...(command==='review-content'?['--parser-root',rg]:[])],{cwd:d,encoding:'utf8',stdio:['ignore',fd,'pipe']});}finally{closeSync(fd);}
-            assert.ifError(p.error);assert.equal(p.stderr,'');assert.equal(p.status,0);
-            const bytes=readFileSync(output);return {raw:bytes.toString('utf8'),bytes:bytes.length,ms:performance.now()-start,rssKiB:Number(readFileSync(metrics,'utf8').trim()),sha:sha(bytes)};
-          }
-          function measured(name,tools,d,b,h){
-            for(const format of ['json','text']){
-              const series=new Map(tools.map(t=>[t,[]]));
-              for(let i=0;i<3;i++)for(const tool of i%2?[...tools].reverse():tools){
-                const r=run(tool,d,b,h,format);series.get(tool).push(r);
-              }
-              for(const [tool,samples] of series){
-                assert.ok(samples.every(x=>x.sha===samples[0].sha));
-                const r=samples[0],j=format==='json'?JSON.parse(r.raw):null;
-                out('COST',{name,tool:tool.split('/').at(-1),format,base:b,baseTree:git(d,'rev-parse',b+'^{tree}'),head:h,headTree:git(d,'rev-parse',h+'^{tree}'),bytes:r.bytes,ms:samples.map(x=>Math.round(x.ms*10)/10),rssKiB:samples.map(x=>x.rssKiB),signals:j?.deltas.length,groups:j?.grounds?.targets.length,duplicates:j?.duplicates.length,sha:r.sha});
-              }
-            }
-          }
-          const fixture=init('exact-copied-html-dbms');
-          put(fixture,'core.mjs',core);put(fixture,'SRS.md',doc);const b=commit(fixture,'exact source copies; explicit mjs goal');
-          const declaration=core.toString().split('\n').find(l=>l.startsWith('function sameHead('));assert.ok(declaration);
-          put(fixture,'core.mjs',core.toString()+'\nfunction copyScope(){'+declaration+'}\n');
-          put(fixture,'SRS.md',doc.toString()+'\n\nНовый редакционный пример 🧪.\n');const h=commit(fixture,'bounded content change');
-          assert.equal(b,'eda3a2bffe4791278a8c7fb3fe233a317d9411ad');assert.equal(h,'a631fae3da661ccf7c5c221a76518e724da1ffc2');
-          measured('frozen-html-dbms',[pre,first,rg],fixture,b,h);
-          const f=JSON.parse(run(rg,fixture,b,h).raw);assert.equal(f.deltas.length,3);assert.equal(f.duplicates.length,1);
-          // Independent bounded R1/B observations: exact diff, two ASTs, two documents, manual join.
-          const codeB=gitRaw(fixture,'show',b+':core.mjs').toString(),codeH=gitRaw(fixture,'show',h+':core.mjs').toString();
-          function occurrences(source){const rows=[];function visit(n,parent){if(!n||typeof n!=='object')return;if(n.type==='FunctionDeclaration'){rows.push({name:n.id.name,parent,span:[Buffer.byteLength(source.slice(0,n.start)),Buffer.byteLength(source.slice(0,n.end))],bytes:source.slice(n.start,n.end)});parent=n.id.name;}for(const x of Object.values(n))if(Array.isArray(x))x.forEach(k=>visit(k,parent));else if(x&&typeof x==='object')visit(x,parent);}visit(acorn.parse(source,{ecmaVersion:'latest',sourceType:'module'}),null);return rows;}
-          const a0=occurrences(codeB).filter(x=>x.name==='sameHead'),a1=occurrences(codeH).filter(x=>x.name==='sameHead');
-          assert.equal(a0.length,1);assert.equal(a1.length,2);assert.equal(a1[0].bytes,a1[1].bytes);
-          const d0=gitRaw(fixture,'show',b+':SRS.md'),d1=gitRaw(fixture,'show',h+':SRS.md');
-          assert.ok(d1.subarray(0,d0.length).equals(d0));assert.equal(d1.subarray(d0.length).toString(),'\n\nНовый редакционный пример 🧪.\n');
-          const diff=gitRaw(fixture,'diff','--no-renames',b,h);assert.ok(diff.includes(Buffer.from('copyScope')));
-          out('MANUAL_WITNESS',{base:b,head:h,R1:{diffBytes:diff.length,sourceReads:4,astInventories:2,manualJoin:'match sameHead by body + parent; compare SRS suffix; locate UTF-8 bytes',copies:[a0,a1].map(s=>s.map(({bytes,...x})=>x)),mdAddedBytes:d1.length-d0.length},R2:{invocations:1,signals:f.deltas.length,repeatGroups:f.duplicates.length,decisions:'review duplicate and new paragraph, purpose UNKNOWN'},humanTime:'UNKNOWN; not a timed human review'});
-          // W16/17 bounded executable counterfactual, W18 growth, W24 readability:
-          // W17 exact historical private declaration from HTML_DBMS, deletion only in disposable fixture.
-          put(fixture,'core.mjs',codeB.replace(declaration+'\n',''));put(fixture,'SRS.md',doc);const removed=commit(fixture,'private declaration deletion witness');
-          assert.equal(occurrences(gitRaw(fixture,'show',removed+':core.mjs').toString()).filter(x=>x.name==='sameHead').length,0);
-          const deletion=JSON.parse(run(rg,fixture,b,removed).raw);
-          const old=deletion.files.find(x=>x.path==='core.mjs').base.units.find(u=>u.name==='sameHead');
-          assert.ok(deletion.deltas.some(x=>x.kind==='delete'&&x.base===old.id));out('CONTROL_W17',{base:b,head:removed,deletedBytes:Buffer.byteLength(declaration+'\n'),signals:deletion.deltas.length,decision:'review deletion; native domain evidence separately accepted #873, no automatic deletion'});
-          const w=init('bounded-controls'),req=(id,normative,rels)=>JSON.stringify({format:'repo-guard/requirement-v1',id,normative,relations:rels,lifecycle:{accepted:false,current:false,published:false}}),link=(predicate,target)=>({predicates:[predicate],target}),artifact=path=>({kind:'artifact',path});
-          const relation=link('implemented_by',artifact('core.mjs'));
-          const original='export function value(x) {\n  if (x === 0) return 0;\n  return x + x;\n}\n';
-          put(w,'core.mjs',original);put(w,'requirements/A.rg.json',req('A','double integer input; preserve readable source',[relation]));const wb=commit(w,'W16 base');
-          const simple='export function value(x) {\n  return x + x;\n}\n';put(w,'core.mjs',simple);const ws=commit(w,'W16 simplified');
-          const getFn=async(rev)=>(await import('data:text/javascript;base64,'+gitRaw(w,'show',rev+':core.mjs').toString('base64'))).value;
-          const originalFn=await getFn(wb),simplifiedFn=await getFn(ws);for(const n of [-2,-1,0,1,2,100])assert.equal(originalFn(n),simplifiedFn(n));
-          const simpler=JSON.parse(run(rg,w,wb,ws).raw);assert.ok(simpler.deltas.some(x=>x.kind==='modify'));assert.ok(simpler.grounds.files.find(x=>x.path==='core.mjs').headOwners.includes('A'));
-          out('CONTROL_W16',{base:wb,head:ws,bytes:[Buffer.byteLength(original),Buffer.byteLength(simple)],domainInputs:6,decision:'bounded simplification passes selected integer oracle; semantic UNKNOWN in report'});
-          const min='export function value(x){return x+x;}\n';put(w,'core.mjs',min);const wm=commit(w,'W24 minified');
-          const minFn=await getFn(wm);for(const n of [-2,-1,0,1,2,100])assert.equal(simplifiedFn(n),minFn(n));
-          const mini=JSON.parse(run(rg,w,ws,wm).raw);assert.ok(mini.deltas.some(x=>x.kind==='format'&&x.byteChanged));
-          assert.ok(/без минификации/.test(readFileSync(join(consumer,'requirements/html-dbms/HDBMS-16.rg.yaml'),'utf8')));
-          out('CONTROL_W24',{base:ws,head:wm,bytes:[Buffer.byteLength(simple),Buffer.byteLength(min)],lines:[simple.trimEnd().split('\n').length,min.trimEnd().split('\n').length],domainInputs:6,decision:'HDBMS-16 explicitly forbids minification in delivered source; FORMAT is not permission or semantic acceptance; synthetic control not actual product edit'});
-          // Unchanged exact target, independently read typed declarations from both trees.
-          const g=init('retirement-grounds'),target={kind:'document',path:'data.json',pointer:'/stable'},rel=link('implemented_by',target);
-          put(g,'data.json','{"stable":7,"other":8}');put(g,'requirements/A.rg.json',req('A','obligation A',[rel]));put(g,'requirements/B.rg.json',req('B','obligation B',[rel,link('documents',target)]));const gb=commit(g,'two declared grounds');
-          put(g,'requirements/A.rg.json',req('A','obligation A',[]));const gm=commit(g,'one removed');
-          put(g,'requirements/B.rg.json',req('B','obligation B',[link('documents',target)]));const gh=commit(g,'last removed');
-          const manual=rev=>git(g,'ls-tree','-r','--name-only',rev,'requirements').split('\n').map(p=>JSON.parse(gitRaw(g,'show',rev+':'+p))).filter(r=>r.relations.some(x=>x.predicates.includes('implemented_by')&&JSON.stringify(x.target)===JSON.stringify(target))).map(r=>r.id).sort();
-          for(const [left,right,status] of [[gb,gm,'ALTERNATIVE_DECLARED_REMAINS'],[gm,gh,'REVIEW_LAST_DECLARED_LOST']]){
-            assert.equal(git(g,'rev-parse',left+':data.json'),git(g,'rev-parse',right+':data.json'));
-            const old=manual(left),next=manual(right),r=JSON.parse(run(rg,g,left,right).raw);
-            const t=r.grounds.targets.find(x=>x.role==='implemented_by'&&x.target.pointer==='/stable');
-            assert.equal(t.status,status);assert.deepEqual(t.base.map(x=>x.requirement),old);assert.deepEqual(t.head.map(x=>x.requirement),next);
-            out('MANUAL_GROUNDS',{base:left,head:right,old,next,status,R1:{treeListings:2,requirementReads:4,targetReads:2,roleAndPointerJoin:1},R2:{invocations:1},targetChanged:t.targetChanged,authority:t.authority,humanTime:'UNKNOWN'});
-          }
-          measured('retirement',[rg],g,gm,gh);
-          // Equal-blob stress: identical source occurs at distinct paths; same insertion each.
-          const cache=init('equal-blob'),n=8;
-          for(let i=0;i<n;i++)put(cache,'copy'+i+'.mjs',core);
-          const cb=commit(cache,'equal blobs');
-          for(let i=0;i<n;i++)put(cache,'copy'+i+'.mjs',core.toString()+'\n// inserted comment\n');
-          const ch=commit(cache,'equal changed blobs');
-          measured('equal-blob-8',[pre,first,rg],cache,cb,ch);
-          // Reproduce accepted self-host pair on actual candidate tree; no product mutation.
-          const self=init('self-host-cost');git(self,'fetch','--depth=1',rg,'HEAD');git(self,'checkout','--detach','FETCH_HEAD');
-          const {renderDocumentation,expectedProjectionState,verifyDocumentation}=await import(pathToFileURL(join(rg,'scripts/self-host-docs.mjs')).href);
-          assert.equal(verifyDocumentation(self),true);const sb=git(self,'rev-parse','HEAD');
-          const js=readFileSync(join(self,'scripts/self-host-docs.mjs'),'utf8'),formatted=js.replace('export function renderDocumentation(root=moduleRoot){','export function renderDocumentation(root = moduleRoot) {');
-          assert.notEqual(formatted,js);put(self,'scripts/self-host-docs.mjs',formatted+'\nfunction slice2UnusedWitness(){return 42;}\n');
-          const m=JSON.parse(readFileSync(join(self,'.repo-guard/readme-model.json'),'utf8'));m.readme.intro+=' Review-content self-host witness.';put(self,'.repo-guard/readme-model.json',JSON.stringify(m,null,2)+'\n');
-          put(self,'src/snapshot-transition.mts',readFileSync(join(self,'src/snapshot-transition.mts'),'utf8')+'\n// Slice 2 unsupported TS witness.\n');
-          const outputs=renderDocumentation(self);put(self,'README.md',outputs['repo-guard.docs.readme']);put(self,'docs/cli-reference.md',outputs['repo-guard.docs.cli-reference']);put(self,'.repo-guard/projections.json',JSON.stringify(expectedProjectionState(self,outputs),null,2)+'\n');assert.equal(verifyDocumentation(self),true);
-          const sh=commit(self,'integral same self-host witness');assert.equal(git(self,'rev-parse',sh+'^{tree}'),'c5ef323dcb561fee3b4368e507aed1812efa0d08');
-          measured('self-host',[first,rg],self,sb,sh);
-          const sj=JSON.parse(run(rg,self,sb,sh).raw),st=run(rg,self,sb,sh,'text');
-          const counts={};for(const t of sj.grounds.targets){const k=t.status+':'+t.targetChanged;counts[k]=(counts[k]??0)+1;}
-          const unchanged=sj.grounds.targets.filter(t=>t.status==='REVIEW_AFFECTED'&&t.targetChanged===false&&!t.added.length&&!t.removed.length);
-          out('SELF_HOST_NOISE',{base:sb,head:sh,tree:git(self,'rev-parse',sh+'^{tree}'),groups:sj.grounds.targets.length,counts,unchangedReviewGroups:unchanged.length,textBytes:st.bytes,groundLines:st.raw.split('\n').filter(l=>l.startsWith('GROUND ')).length,fileBasisLines:st.raw.split('\n').filter(l=>l.startsWith('FILE BASIS ')).length,changedPaths:sj.files.length,signals:sj.deltas.length,authority:'UNKNOWN'});
-          assert.equal(git(self,'status','--porcelain'),'');assert.equal(git(fixture,'status','--porcelain'),'');
-          out('COST_COMPLETE',{node:process.version,acorn:acorn.version,manualRequirements:0,manualRelations:0,permanentJobs:0});
-          JS
+          python3 - <<'PY'
+          import subprocess,json,base64,hashlib
+          from pathlib import Path
+          p='dist/content-review.mjs'
+          changed=subprocess.check_output(['git','status','--porcelain','--untracked-files=all'],text=True).splitlines()
+          print('GENERATED_PATHS',changed)
+          assert changed==[' M '+p],changed
+          b=Path(p).read_bytes()
+          print('GEN_HEADER '+json.dumps({'path':p,'size':len(b),'sha256':hashlib.sha256(b).hexdigest()}))
+          encoded=base64.b64encode(b).decode()
+          for i in range(0,len(encoded),3000): print('GEN_CHUNK '+encoded[i:i+3000])
+          print('GEN_END')
+          PY
