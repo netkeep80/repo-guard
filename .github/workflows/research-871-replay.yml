@@ -1,4 +1,4 @@
-name: Research 877 summary exact native verification
+name: Research 877 commonjs exact native verification
 on:
   push:
     branches: [research/871-native-replay]
@@ -7,7 +7,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          ref: 969f5041cc9c913e50200a026a6655ec6780f2a1
+          ref: 50f3349af200f982773647676cf6f9a0fe1023f4
           path: rg
           persist-credentials: false
       - uses: actions/setup-node@v6
@@ -29,22 +29,22 @@ jobs:
           ln -s "$PWD/rg/node_modules" old/node_modules
           mkdir consumer
           git -C consumer init -q
-          git -C consumer fetch --no-tags --depth=1 https://github.com/netkeep80/html_dbms.git 151d2dcf34e82fb44df25088ef617d96f3424939 20be817a60af1f282fb14b07267b137df4426160
+          git -C consumer fetch --no-tags --depth=1 https://github.com/netkeep80/html_dbms.git 151d2dcf34e82fb44df25088ef617d96f3424939 20be817a60af1f282fb14b07267b137df4426160 5c624bb45e9affacf70ccc9edc0163af0898776f
           git -C consumer checkout --detach 20be817a60af1f282fb14b07267b137df4426160
           test "$(git -C consumer rev-parse 151d2dcf34e82fb44df25088ef617d96f3424939^{tree})" = 313241af48542ba65ba95fad08e2b2ba2cdb1b38
+          test "$(git -C consumer rev-parse 5c624bb45e9affacf70ccc9edc0163af0898776f^{tree})" = 94a53c16d73ef8e02e34121a65805ec85ca08560
           test "$(git -C consumer rev-parse HEAD^{tree})" = f7822663176718cdb10c88943ed60c70deaf8962
-          cmp old/dist/content-review.mjs rg/dist/content-review.mjs
-      - name: RED on old dist
+      - name: RED before build
         working-directory: rg
         run: |
           set +e
-          node --test --test-name-pattern='#877' --test-reporter=tap tests/test-874-review-content.mjs > "$RUNNER_TEMP/red.log" 2>&1
+          node --test --test-name-pattern='#877 cjs' --test-reporter=tap tests/test-874-review-content.mjs > "$RUNNER_TEMP/red.log" 2>&1
           rc=$?
           set -e
           cat "$RUNNER_TEMP/red.log"
           test "$rc" = 1
-          test "$(grep -c 'unsupported review-content format' "$RUNNER_TEMP/red.log")" -ge 2
           grep -q '^# fail 2$' "$RUNNER_TEMP/red.log"
+          grep -q 'unsupported' "$RUNNER_TEMP/red.log"
       - name: Native build and existing docs projection
         working-directory: rg
         run: |
@@ -59,7 +59,7 @@ jobs:
           if(!verifyDocumentation())throw Error('documentation not current');
           JS
           node --test --test-reporter=tap tests/test-874-review-content.mjs
-      - name: Exact consumer baseline, summary and installed package
+      - name: Exact consumer .cjs inventory, unchanged observations and installed package
         run: |
           cd rg
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
@@ -70,33 +70,66 @@ jobs:
           import {spawnSync,execFileSync} from 'node:child_process';
           import {resolve,join} from 'node:path';
           import {createHash} from 'node:crypto';
+          import {performance} from 'node:perf_hooks';
+          import {createRequire} from 'node:module';
+          import {openSync,closeSync,readFileSync} from 'node:fs';
           const old=resolve('old'),rg=resolve('rg'),cwd=resolve('consumer'),installed=join(process.env.RUNNER_TEMP,'installed/node_modules/repo-guard');
-          const b='151d2dcf34e82fb44df25088ef617d96f3424939',h='20be817a60af1f282fb14b07267b137df4426160';
-          const run=(tool,format)=>{const p=spawnSync(process.execPath,[join(tool,'dist/repo-guard.mjs'),'review-content','--base',b,'--head',h,'--parser-root',rg,...(format?['--format',format]:[])],{cwd,encoding:'utf8',maxBuffer:64*1024*1024});assert.ifError(p.error);assert.equal(p.status,0,p.stderr);assert.equal(p.stderr,'');return p.stdout;};
-          const text=run(old,'text'),json=run(old,'json'),r=JSON.parse(json),sum=run(rg,'summary');
-          for(const format of [undefined,'text','json'])assert.equal(run(rg,format),run(old,format));
-          for(const format of ['summary','text','json'])assert.equal(run(installed,format),run(rg,format));
-          assert.equal(run(rg,'summary'),sum);
-          const changed=r.grounds.requirements.filter(x=>x.changes.length);
-          const ids=['HDBMS-01','HDBMS-09','HDBMS-18','HDBMS-34','HDBMS-42'];
-          assert.deepEqual(changed.map(x=>x.id),ids);
-          for(const req of changed){assert.ok(req.changes.includes('normative'));assert.ok(!req.changes.includes('relations'));assert.ok(sum.includes('REQUIREMENT '+JSON.stringify(req.id)));assert.ok(sum.includes(JSON.stringify(req.base.path)));assert.ok(sum.includes(JSON.stringify(req.head.path)));}
-          const p=new Map(),sides=[];
-          for(const f of r.files)for(const side of [f.base,f.head])if(side){sides.push(side);if(side.profile==='markdown-v1')for(const u of side.units)if(u.kind==='paragraph')p.set(u.id,f.path);}
-          const adds=r.deltas.filter(d=>d.kind==='add'&&p.has(d.head)),deletes=r.deltas.filter(d=>d.kind==='delete'&&p.has(d.base)),docs=new Set([...adds.map(d=>p.get(d.head)),...deletes.map(d=>p.get(d.base))]);
-          assert.equal(adds.length,37);assert.equal(deletes.length,37);assert.equal(docs.size,9);
-          assert.ok(sum.includes('Markdown paragraphs: add=37 delete=37; documents=9; not paired'));
-          const unchanged=r.grounds.targets.filter(t=>t.targetChanged===false&&!t.added.length&&!t.removed.length).length;
-          assert.equal(r.files.length,16);assert.equal(r.grounds.targets.length,131);assert.equal(unchanged,115);
-          assert.ok(sum.includes('Targets=131; unchanged value and declarations=115;'));
-          const unknown=sides.filter(s=>s.status==='UNKNOWN').length,partial=sides.filter(s=>s.status==='PARTIAL').length,residual=sides.reduce((n,s)=>n+(s.residualBytes??0),0);
-          assert.ok(sum.includes('unknown sides='+unknown+'; partial sides='+partial));
-          assert.ok(sum.includes('residual='+residual+' B'));
-          const metrics=s=>({bytes:Buffer.byteLength(s),lines:s.trimEnd().split('\n').length,sha256:createHash('sha256').update(s).digest('hex')});
-          assert.ok(metrics(sum).lines<=20);
+          const acorn=createRequire(join(rg,'package.json'))('acorn');assert.equal(acorn.version,'8.19.0');
+          const b='5c624bb45e9affacf70ccc9edc0163af0898776f',e='151d2dcf34e82fb44df25088ef617d96f3424939',h='20be817a60af1f282fb14b07267b137df4426160';
+          const sha=x=>createHash('sha256').update(x).digest('hex');
+          const invoke=(tool,base,format,command='review-content')=>{
+            const pth=join(process.env.RUNNER_TEMP,'output'),fd=openSync(pth,'w'),start=performance.now();let p;
+            try{p=spawnSync(process.execPath,[join(tool,'dist/repo-guard.mjs'),command,'--base',base,'--head',h,...(command==='review-content'?['--parser-root',rg]:[]),...(format?['--format',format]:[])],{cwd,encoding:'utf8',stdio:['ignore',fd,'pipe']});}finally{closeSync(fd);}
+            assert.ifError(p.error);assert.equal(p.stderr,'');return {status:p.status,raw:readFileSync(pth,'utf8'),ms:performance.now()-start};
+          };
+          const run=(tool,base,format)=>{const x=invoke(tool,base,format);assert.equal(x.status,0);return x;};
+          const before=run(old,b,'json'),after=run(rg,b,'json'),o=JSON.parse(before.raw),r=JSON.parse(after.raw);
+          const isCjs=f=>f.path.endsWith('.cjs'),oldFiles=o.files.filter(isCjs),newFiles=r.files.filter(isCjs);
+          assert.equal(oldFiles.length,14);assert.equal(oldFiles.filter(f=>f.path.startsWith('tests/')).length,10);assert.equal(newFiles.length,14);
+          assert.deepEqual(oldFiles.map(f=>f.path),newFiles.map(f=>f.path));
+          assert.deepEqual(o.files.filter(f=>!isCjs(f)),r.files.filter(f=>!isCjs(f)));
+          assert.deepEqual(o.grounds,r.grounds);
+          const observations=[],witnesses=[];
+          for(const [i,f] of newFiles.entries()){
+            const prev=oldFiles[i];let count=0;
+            for(const [label,revision] of [['base',b],['head',h]]){
+              const side=f[label],prior=prev[label];if(!side){assert.equal(prior,null);continue;}
+              assert.equal(prior.status,'UNKNOWN');assert.equal(prior.profile,'unsupported');
+              assert.equal(side.profile,'javascript-commonjs');assert.equal(side.status,'OBSERVED');count++;
+              const bytes=execFileSync('git',['show',revision+':'+f.path],{cwd,maxBuffer:64*1024*1024});
+              const source=bytes.toString('utf8');assert.ok(Buffer.from(source).equals(bytes));
+              const ast=acorn.parse(source,{ecmaVersion:'latest',sourceType:'commonjs',allowHashBang:true});
+              const nodes=[];
+              function walk(n){if(!n||typeof n!=='object')return;if(['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression'].includes(n.type))nodes.push(n);for(const v of Object.values(n))if(Array.isArray(v))v.forEach(walk);else if(v&&typeof v==='object')walk(v);}
+              walk(ast);assert.equal(side.bytes,bytes.length);assert.equal(side.analyzedBytes+side.residualBytes,bytes.length);
+              for(const u of side.units){assert.equal(sha(bytes.subarray(u.start,u.end)),u.bytesHash);}
+              for(const u of side.units.filter(u=>u.kind==='FunctionDeclaration'&&u.name&&u.parents.length)){
+                const n=nodes.find(n=>n.type==='FunctionDeclaration'&&n.id?.name===u.name&&Buffer.byteLength(source.slice(0,n.start))===u.start&&Buffer.byteLength(source.slice(0,n.end))===u.end);
+                assert.ok(n,'named nested exact AST witness');
+                if(label==='head'&&f.path.startsWith('tests/')&&r.deltas.some(d=>d.head===u.id&&(d.kind==='add'||d.kind==='modify')))witnesses.push({path:f.path,kind:r.deltas.find(d=>d.head===u.id).kind,name:u.name,parents:u.parents,start:u.start,end:u.end,sha256:u.bytesHash});
+              }
+              observations.push({path:f.path,side:label,status:side.status,units:side.units.length,bytes:side.bytes,residual:side.residualBytes});
+            }
+            if(!f.base){assert.equal(f.kind,'add');assert.ok(r.deltas.some(d=>d.kind==='add'&&f.head.units.some(u=>u.id===d.head)));}
+          }
+          assert.equal(observations.length,25);assert.equal(observations.filter(x=>x.side==='base').length,11);assert.ok(witnesses.length);
+          // Editor pair has no .cjs content deltas: all old formats remain exact.
+          const editor=JSON.parse(run(old,e,'json').raw);assert.equal(editor.files.filter(isCjs).length,0);
+          for(const format of [undefined,'text','json'])assert.equal(run(old,e,format).raw,run(rg,e,format).raw);
+          const summary=run(rg,e,'summary').raw;assert.equal(sha(summary),'177d58ab3ceb21239fc77c05a36752082f865c5f98df20d5f597163d7bf3b730');
+          for(const base of [e,b]){
+            for(const format of ['summary','json','text'])assert.equal(run(installed,base,format).raw,run(rg,base,format).raw);
+            const a=invoke(old,base,'json','check'),c=invoke(rg,base,'json','check');assert.equal(a.status,c.status);assert.equal(a.raw,c.raw);
+            console.log('CHECK_PARITY '+JSON.stringify({base,exit:a.status,sha256:sha(a.raw)}));
+          }
+          const times={old:[],candidate:[]};
+          for(let i=0;i<3;i++)for(const [name,tool] of (i%2?[['candidate',rg],['old',old]]:[['old',old],['candidate',rg]])){
+            const x=run(tool,b,'json');assert.equal(sha(x.raw),sha(name==='old'?before.raw:after.raw));times[name].push(x.ms);
+          }
           assert.equal(execFileSync('git',['status','--porcelain'],{cwd,encoding:'utf8'}),'');
-          console.log('SUMMARY_BEGIN\n'+sum+'SUMMARY_END');
-          console.log('SUMMARY_RESULT '+JSON.stringify({base:b,head:h,text:metrics(text),json:metrics(json),summary:metrics(sum),ids,adds:adds.length,deletes:deletes.length,docs:docs.size,targets:r.grounds.targets.length,unchanged,unknown,partial,residual,oldFormatsExact:true,installedExact:true,worktreeUnchanged:true}));
+          console.log('CJS_OBSERVATIONS '+JSON.stringify(observations));
+          console.log('CJS_NESTED_WITNESS '+JSON.stringify(witnesses.slice(0,3)));
+          console.log('CJS_RESULT '+JSON.stringify({base:b,head:h,oldUnsupported:oldFiles.length,observedSides:observations.length,baseSides:11,headSides:14,newFiles:newFiles.filter(f=>!f.base).length,nonCjsExact:true,groundsExact:true,editorFormatsExact:true,installedPairs:2,installedFormats:3,times,oldBytes:Buffer.byteLength(before.raw),newBytes:Buffer.byteLength(after.raw),oldSha:sha(before.raw),newSha:sha(after.raw),worktreeUnchanged:true}));
           JS
       - name: Transfer exact generated artifacts
         working-directory: rg
