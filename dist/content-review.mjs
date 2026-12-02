@@ -14,6 +14,11 @@ import { decodeUtf8Strict } from "./utils/repository-files.mjs";
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const ACORN_VERSION = "8.19.0";
 const ACORN_INTEGRITY = "sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==";
+function scope(parent, label, signature) {
+    const value = { parent, label, signature, children: [] };
+    parent?.children.push(value);
+    return value;
+}
 const unknown = (profile, reason) => ({ profile, status: "UNKNOWN", notes: [reason], units: [] });
 const inside = (root, path) => {
     const r = relative(root, path);
@@ -83,23 +88,25 @@ function markdown(source) {
     const headings = new Map(parsed.headings.map(h => [h.line, h]));
     const fences = new Map(parsed.codeBlocks.map(f => [f.startLine, f]));
     const prose = new Set(parsed.proseLines.map(l => l.line));
-    let anchors = new Map();
+    let sections = new Map();
     try {
-        anchors = new Map(listMarkdownSections(source).filter(s => s.anchorId !== null).map(s => [s.diagnosticLine, s.anchorId]));
+        sections = new Map(listMarkdownSections(source).map(s => [s.diagnosticLine, s]));
     }
     catch {
         notes.push("MDDB anchor resolution incomplete");
     }
+    const root = scope(null, "document", source);
     const parents = [];
-    const add = (kind, name, start, end) => units.push({ kind, name, parents: parents.map(x => x.label), start, end, structure: JSON.stringify([kind, source.slice(start, end)]) });
+    const enclosing = () => parents.at(-1)?.scope ?? root;
+    const add = (kind, name, start, end) => units.push({ scope: enclosing(), kind, name, parents: parents.map(x => x.label), start, end, structure: JSON.stringify([kind, source.slice(start, end)]) });
     for (let i = 0; i < lines.length; i++) {
         const l = lines[i], heading = headings.get(l.line), fence = fences.get(l.line);
         if (heading) {
             while (parents.length && parents.at(-1).level >= heading.level)
                 parents.pop();
-            const label = anchors.get(l.line) ?? heading.text;
+            const section = sections.get(l.line), label = section?.anchorId ?? heading.text;
             add("heading", label, l.start, l.end);
-            parents.push({ level: heading.level, label });
+            parents.push({ level: heading.level, label, scope: scope(enclosing(), "heading:" + heading.level + ":" + label, section?.content ?? l.text) });
         }
         else if (fence) {
             const last = lines[fence.endLine - 1];
@@ -134,44 +141,49 @@ function javascript(source, goal, acorn) {
     const fnKinds = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
     const method = (n) => n.type === "MethodDefinition" || (n.type === "Property" && (n.method || n.kind === "get" || n.kind === "set"));
     const label = (n) => n?.type === "Identifier" ? n.name : n?.type === "Literal" && typeof n.value === "string" ? n.value : null;
-    function add(n, kind, name, parents, renameNode) {
+    const root = scope(null, "program", ast(program));
+    function add(n, kind, name, parents, enclosing, renameNode) {
         const lexical = sequence.filter(t => t.start >= n.start && t.end <= n.end).map(t => source.slice(t.start, t.end));
         const structure = JSON.stringify([goal, kind, ast(n), lexical]);
         // Only named function declaration, with identical body/parameters and non-name tokens.
         const rename = renameNode?.id?.type === "Identifier" ? JSON.stringify([goal, ast({ ...renameNode, id: null }), sequence.filter(t => t.start >= n.start && t.end <= n.end && !(t.start === renameNode.id.start && t.end === renameNode.id.end)).map(t => source.slice(t.start, t.end))]) : undefined;
-        units.push({ kind, name, parents, start: n.start, end: n.end, structure, ...(rename ? { rename } : {}) });
+        units.push({ scope: enclosing, kind, name, parents, start: n.start, end: n.end, structure, ...(rename ? { rename } : {}) });
     }
-    function visit(n, parents, parent, edge) {
-        let next = parents;
+    function visit(n, parents, enclosing, parent, edge) {
+        let next = parents, childScope = enclosing;
         const wrapped = parent && method(parent) && edge === "value";
+        const enter = (label) => {
+            next = [...parents, label];
+            childScope = scope(enclosing, JSON.stringify([label, parent?.type ?? null, edge ?? null]), ast(n));
+        };
         if (method(n)) {
             const name = n.computed ? null : label(n.key);
-            add(n, "method", name, parents);
-            next = [...parents, "method:" + (name ?? "(anonymous)")];
+            add(n, "method", name, parents, enclosing);
+            enter("method:" + (name ?? "(anonymous)"));
         }
         else if (fnKinds.has(n.type) && !wrapped) {
             const name = label(n.id) ?? (parent?.type === "VariableDeclarator" && edge === "init" ? label(parent.id) : null);
-            add(n, n.type, name, parents, n.type === "FunctionDeclaration" ? n : undefined);
-            next = [...parents, n.type + ":" + (name ?? "(anonymous)")];
+            add(n, n.type, name, parents, enclosing, n.type === "FunctionDeclaration" ? n : undefined);
+            enter(n.type + ":" + (name ?? "(anonymous)"));
         }
         else if (n.type === "ClassDeclaration" || n.type === "ClassExpression")
-            next = [...parents, "class:" + (label(n.id) ?? "(anonymous)")];
+            enter("class:" + (label(n.id) ?? "(anonymous)"));
         else if (n.type === "BlockStatement" && !(parent && fnKinds.has(parent.type) && edge === "body"))
-            next = [...parents, "block"];
+            enter("block");
         if (parent?.type === "Program" && !fnKinds.has(n.type))
-            add(n, "statement", null, parents);
+            add(n, "statement", null, parents, enclosing);
         for (const [key, value] of Object.entries(n)) {
             if (isNode(value))
-                visit(value, next, n, key);
+                visit(value, next, childScope, n, key);
             else if (Array.isArray(value))
                 for (const child of value)
                     if (isNode(child))
-                        visit(child, next, n, key);
+                        visit(child, next, childScope, n, key);
         }
     }
-    visit(program, []);
+    visit(program, [], root);
     for (const c of comments)
-        units.push({ kind: "comment", name: null, parents: [], start: c.start, end: c.end, structure: JSON.stringify([goal, "comment", source.slice(c.start, c.end)]) });
+        units.push({ scope: root, kind: "comment", name: null, parents: [], start: c.start, end: c.end, structure: JSON.stringify([goal, "comment", source.slice(c.start, c.end)]) });
     return { profile: "javascript-" + goal, status: "OBSERVED", notes: [], units };
 }
 const regular = (e) => e?.type === "blob" && (e.mode === "100644" || e.mode === "100755");
@@ -229,8 +241,66 @@ function groups(items, key) {
     }
     return map;
 }
+// Parent labels are diagnostics, not occurrence identities. Pair actual scope
+// occurrences under already paired parents; unresolved repeated scopes stay UNKNOWN.
+function scopeCorrespondence(base, head) {
+    const keys = new Map(), uncertain = new Set();
+    let next = 0;
+    const root = (s) => s.parent ? root(s.parent) : s;
+    const mark = (s) => { uncertain.add(s); for (const child of s.children)
+        mark(child); };
+    function pair(a, b) {
+        keys.set(a, next);
+        keys.set(b, next++);
+        // An identical ordered container gives positional correspondence, not durable IDs.
+        if (a.signature === b.signature && a.children.length === b.children.length && a.children.every((x, i) => x.label === b.children[i].label && x.signature === b.children[i].signature)) {
+            a.children.forEach((x, i) => pair(x, b.children[i]));
+            return;
+        }
+        const left = new Set(a.children), right = new Set(b.children);
+        const exact = (x) => JSON.stringify([x.label, x.signature]);
+        const exactRight = groups(right, exact);
+        for (const [k, x] of groups(left, exact)) {
+            const y = exactRight.get(k);
+            if (x.length === 1 && y?.length === 1) {
+                left.delete(x[0]);
+                right.delete(y[0]);
+                pair(x[0], y[0]);
+            }
+        }
+        const groupsRight = groups(right, x => x.label);
+        // A unique label under a corresponding parent is only a local candidate.
+        // Repeated original labels must not become "unique" by elimination.
+        const allLeft = groups(a.children, x => x.label), allRight = groups(b.children, x => x.label);
+        for (const x of [...left]) {
+            const y = groupsRight.get(x.label);
+            if (allLeft.get(x.label)?.length === 1 && allRight.get(x.label)?.length === 1 && y?.length === 1) {
+                left.delete(x);
+                right.delete(y[0]);
+                pair(x, y[0]);
+            }
+        }
+        const l = groups(left, x => x.label), r = groups(right, x => x.label);
+        for (const x of left)
+            if (r.has(x.label))
+                mark(x);
+        for (const y of right)
+            if (l.has(y.label))
+                mark(y);
+    }
+    const b = groups(base, x => x.path), h = groups(head, x => x.path);
+    for (const [path, items] of b) {
+        const other = h.get(path);
+        if (other?.length)
+            pair(root(items[0].scope), root(other[0].scope));
+    }
+    return { keys, uncertain };
+}
 function differences(base, head) {
-    const b = new Set(base), h = new Set(head), deltas = [];
+    const { keys, uncertain } = scopeCorrespondence(base, head);
+    const unknownPaths = new Set([...base, ...head].filter(x => uncertain.has(x.scope)).map(x => x.path));
+    const b = new Set(base.filter(x => !uncertain.has(x.scope))), h = new Set(head.filter(x => !uncertain.has(x.scope))), deltas = [];
+    const pairs = [];
     const match = (key, hint) => {
         const a = groups(b, key), z = groups(h, key);
         for (const [k, left] of a) {
@@ -240,21 +310,50 @@ function differences(base, head) {
             const x = left[0], y = right[0];
             b.delete(x);
             h.delete(y);
-            const kind = hint ?? (x.structure !== y.structure ? "modify" : x.unit.bytesHash !== y.unit.bytesHash ? "format" : "same");
-            if (kind !== "same")
-                deltas.push({ kind, base: x.unit.id, head: y.unit.id, tentative: !!hint || kind === "modify", byteChanged: x.unit.bytesHash !== y.unit.bytesHash, semantic: "UNKNOWN" });
+            pairs.push({ x, y, hint });
         }
     };
-    const ctx = (x) => [x.path, x.unit.kind, x.unit.parents];
-    match(x => x.unit.name !== null ? JSON.stringify([...ctx(x), x.unit.name]) : null);
-    match(x => JSON.stringify([...ctx(x), x.structure]));
-    match(x => x.rename ? JSON.stringify([...ctx(x), x.rename]) : null, "rename");
-    match(x => x.structure, "move");
+    const ctx = (x) => [x.path, x.unit.kind, keys.get(x.scope)];
+    const local = (x, part) => part !== null && keys.has(x.scope) ? JSON.stringify([...ctx(x), part]) : null;
+    match(x => local(x, x.unit.name));
+    match(x => local(x, x.structure));
+    match(x => local(x, x.rename ?? null), "rename");
+    const uncertainStructures = new Set([...base, ...head].filter(x => uncertain.has(x.scope)).map(x => x.structure));
+    match(x => uncertainStructures.has(x.structure) ? null : x.structure, "move");
+    // A coordinate shift is not movement. Find reversals of disjoint matched
+    // intervals in the same file, ignoring inserted/deleted units and nesting.
+    const reordered = new Set();
+    for (const list of groups(pairs, p => p.x.path === p.y.path ? p.x.path : null).values()) {
+        const starts = [...list].sort((a, b) => a.x.unit.start - b.x.unit.start);
+        const ends = [...list].sort((a, b) => a.x.unit.end - b.x.unit.end);
+        let i = 0, latest;
+        for (const p of starts) {
+            while (i < ends.length && ends[i].x.unit.end <= p.x.unit.start) {
+                const q = ends[i++];
+                if (!latest || q.y.unit.start > latest.y.unit.start)
+                    latest = q;
+            }
+            if (latest && p.y.unit.end <= latest.y.unit.start) {
+                reordered.add(p);
+                reordered.add(latest);
+            }
+        }
+    }
+    for (const p of pairs) {
+        const { x, y, hint } = p, orderChanged = reordered.has(p);
+        let kind = hint ?? (x.structure !== y.structure ? "modify" : x.unit.bytesHash !== y.unit.bytesHash ? "format" : "same");
+        if (orderChanged && kind === "same")
+            kind = "move";
+        if (kind !== "same")
+            deltas.push({ kind, base: x.unit.id, head: y.unit.id, tentative: !!hint || orderChanged || kind === "modify", byteChanged: x.unit.bytesHash !== y.unit.bytesHash, ...(orderChanged ? { reason: "relative order changed" } : {}), semantic: "UNKNOWN" });
+    }
     const a = groups(b, x => x.structure), z = groups(h, x => x.structure);
     for (const x of b)
-        deltas.push({ kind: "delete", base: x.unit.id, head: null, ambiguous: (z.get(x.structure)?.length ?? 0) > 0, semantic: "UNKNOWN" });
+        deltas.push({ kind: "delete", base: x.unit.id, head: null, ambiguous: (z.get(x.structure)?.length ?? 0) > 0 || uncertainStructures.has(x.structure), semantic: "UNKNOWN" });
     for (const y of h)
-        deltas.push({ kind: "add", base: null, head: y.unit.id, ambiguous: (a.get(y.structure)?.length ?? 0) > 0, semantic: "UNKNOWN" });
+        deltas.push({ kind: "add", base: null, head: y.unit.id, ambiguous: (a.get(y.structure)?.length ?? 0) > 0 || uncertainStructures.has(y.structure), semantic: "UNKNOWN" });
+    for (const path of unknownPaths)
+        deltas.push({ kind: "UNKNOWN", path, reason: "ambiguous parent occurrence correspondence", semantic: "UNKNOWN" });
     return deltas;
 }
 function duplicates(base, head) {
@@ -272,7 +371,7 @@ export function reviewContent(baseInput, headInput, parser) {
     const { base, head } = normalizeSnapshotTransition(baseInput.repository, baseInput, headInput);
     const before = new Map(base.entries.map(e => [e.path, e])), after = new Map(head.entries.map(e => [e.path, e]));
     const p0 = projectionReader(base, before), p1 = projectionReader(head, after);
-    const cache = new Map(), bItems = [], hItems = [];
+    const bItems = [], hItems = [];
     function side(s, e, entries, projection, items) {
         if (e.type === "commit")
             return { mode: e.mode, blob: e.object, bytes: null, profile: "gitlink", status: "UNKNOWN", notes: ["gitlink has no blob bytes"], units: [], analyzedBytes: 0, residualBytes: null, residual: [], generatedRegions: [], ownership: projection.status };
@@ -285,29 +384,24 @@ export function reviewContent(baseInput, headInput, parser) {
             }
             catch { }
         const goal = profile === "javascript" ? goalFor(e.path, s, entries) : null;
-        const key = JSON.stringify([e.object, profile, goal, parser.status]);
-        let obs = cache.get(key);
-        if (!obs) {
-            if (source === undefined)
-                obs = unknown(profile, profile === "markdown" || profile === "javascript" ? "invalid UTF-8" : "unsupported source format or mode");
-            else if (profile === "markdown")
-                obs = markdown(source);
-            else if (!goal)
-                obs = unknown(profile, "unknown module/script goal");
-            else if (!parser.acorn)
-                obs = unknown(profile, parser.status);
-            else
-                obs = javascript(source, goal, parser.acorn);
-            cache.set(key, obs);
-        }
-        observation = obs;
+        // Scope objects represent occurrences in this exact side/path, never a shared blob.
+        if (source === undefined)
+            observation = unknown(profile, profile === "markdown" || profile === "javascript" ? "invalid UTF-8" : "unsupported source format or mode");
+        else if (profile === "markdown")
+            observation = markdown(source);
+        else if (!goal)
+            observation = unknown(profile, "unknown module/script goal");
+        else if (!parser.acorn)
+            observation = unknown(profile, parser.status);
+        else
+            observation = javascript(source, goal, parser.acorn);
         const offsets = source === undefined ? new Map() : byteOffsets(source);
         const units = observation.units.map((raw, i) => {
             const r = byteRange(offsets, raw);
             if (!bytes.subarray(r.start, r.end).equals(Buffer.from(source.slice(raw.start, raw.end))))
                 throw Error("UTF-8 slice mismatch");
             const unit = { ...r, id: hash(JSON.stringify([s.revision, e.path, e.object, raw.kind, raw.parents, r.start, r.end, i])), kind: raw.kind, name: raw.name, parents: raw.parents, structureHash: hash(raw.structure), bytesHash: hash(bytes.subarray(r.start, r.end)) };
-            items.push({ unit, path: e.path, structure: raw.structure, rename: raw.rename });
+            items.push({ scope: raw.scope, unit, path: e.path, structure: raw.structure, rename: raw.rename });
             return unit;
         });
         const generatedRegions = [];
@@ -397,7 +491,7 @@ export async function runContentReview(roots, args) {
             else
                 lines.push("DELTA " + delta.kind + " BASE " + location(delta.base) + " -> HEAD " + location(delta.head) +
                     (delta.tentative ? "; tentative" : "") + (delta.ambiguous ? "; ambiguous" : "") +
-                    (delta.byteChanged === undefined ? "" : "; byteChanged=" + delta.byteChanged) + "; semantic UNKNOWN");
+                    (delta.byteChanged === undefined ? "" : "; byteChanged=" + delta.byteChanged) + (delta.reason ? "; " + delta.reason : "") + "; semantic UNKNOWN");
         }
         for (const duplicate of duplicates) {
             lines.push("REPEAT BASE=" + duplicate.base.length + " HEAD=" + duplicate.head.length + "; " + duplicate.meaning);
