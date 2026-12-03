@@ -192,6 +192,8 @@ const regular = (e) => e?.type === "blob" && (e.mode === "100644" || e.mode === 
 function goalFor(path, s, entries) {
     if (path.endsWith(".mjs"))
         return "module";
+    if (path.endsWith(".cjs"))
+        return "commonjs";
     let dir = posix.dirname(path);
     while (true) {
         const p = dir === "." ? "package.json" : dir + "/package.json";
@@ -517,7 +519,7 @@ export function reviewContent(baseInput, headInput, parser) {
             return { mode: e.mode, blob: e.object, bytes: null, profile: "gitlink", status: "UNKNOWN", notes: ["gitlink has no blob bytes"], units: [], analyzedBytes: 0, residualBytes: null, residual: [], generatedRegions: [], ownership: projection.status };
         const bytes = Buffer.from(s.readBytes(e.path));
         let source, observation;
-        let profile = regular(e) ? (/\.(?:md|markdown)$/i.test(e.path) ? "markdown" : /\.(?:js|mjs)$/.test(e.path) ? "javascript" : "unsupported") : "nonregular";
+        let profile = regular(e) ? (/\.(?:md|markdown)$/i.test(e.path) ? "markdown" : /\.(?:js|mjs|cjs)$/.test(e.path) ? "javascript" : "unsupported") : "nonregular";
         if (profile === "markdown" || profile === "javascript")
             try {
                 source = decodeUtf8Strict(bytes);
