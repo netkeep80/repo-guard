@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -55,6 +55,29 @@ try {
     0,
     `package install failed:\n${installed.stdout}\n${installed.stderr}`,
   );
+
+  // RG-10: the actual installed tarball contains and delivers the exact tracked skill.
+  const skillPrefix = ".agents/skills/repo-guard-requirements/";
+  const trackedResult = run("git", ["ls-files", "--", skillPrefix]);
+  assert.equal(trackedResult.status, 0, trackedResult.stderr);
+  const skillPaths = trackedResult.stdout.trim().split("\n").sort();
+  assert.ok(skillPaths.includes(skillPrefix + "SKILL.md"));
+  assert.deepEqual(packResult[0].files.map(file => file.path).filter(path => path.startsWith(skillPrefix)).sort(), skillPaths);
+  const installedRoot = join(consumerRoot, "node_modules", "repo-guard");
+  const subject = join(tempRoot, "skill-consumer");
+  mkdirSync(subject);
+  const initialized = run("git", ["init", "-q", "-b", "main"], {cwd: subject});
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const delivered = run(process.execPath, [join(installedRoot, "dist/repo-guard.mjs"), "--repo-root", subject, "sync-skill"]);
+  assert.equal(delivered.status, 0, delivered.stderr);
+  for (const path of skillPaths) {
+    assert.deepEqual(readFileSync(join(installedRoot,path)), readFileSync(join(repoRoot,path)));
+    assert.deepEqual(readFileSync(join(subject,path)), readFileSync(join(repoRoot,path)));
+  }
+  const replay = run(process.execPath, [join(installedRoot, "dist/repo-guard.mjs"), "--repo-root", subject, "sync-skill"]);
+  assert.equal(replay.status, 0, replay.stderr);
+  assert.match(replay.stdout, /unchanged/);
+  console.log("RG-10 packed skill delivery passed.");
 
   writeFileSync(
     join(consumerRoot, "package.json"),

@@ -43,12 +43,12 @@
           {
             "source_id": "cli-runtime",
             "algorithm": "sha256",
-            "digest": "80a9123e054d73d3f5d089718376a36cc4ea8f706412bf6003bb1654471df5f3"
+            "digest": "f3213fcd3c3700b5830bcdf865c7231031930cad9ebdf61728ceb2a694687978"
           },
           {
             "source_id": "document-model",
             "algorithm": "sha256",
-            "digest": "6b9cd4db260a3f2e87e2a81a0b522e53dfb96296745fec83e31d840c7e5540bf"
+            "digest": "31dda02d13fbc5e5d5b3273102923330d96ca0e446ee441c5571e35305b36871"
           },
           {
             "source_id": "renderer",
@@ -63,7 +63,7 @@
         "configuration_digest": "4154f12d05c5a4233242972730be541ec2e280c493bf41bd7a9d56725c5586e1",
         "output_identity": {
           "algorithm": "sha256",
-          "digest": "2fa6e740ec135ebe255c3c9a8acc8064d74436ae89f7336473ee01b85deccab1"
+          "digest": "193abfd97d3d857ed8ce0b20866178b8125745ad359309ab980d2de9c4d8a5ad"
         },
         "evidence": []
       },
@@ -176,6 +176,15 @@
               "id": "RG-09"
             },
             "algorithm": "sha256"
+          },
+          {
+            "id": "rg-10",
+            "kind": "repository_subject",
+            "subject": {
+              "kind": "requirement",
+              "id": "RG-10"
+            },
+            "algorithm": "sha256"
           }
         ],
         "target": {
@@ -190,17 +199,17 @@
       "build": {
         "schema": "repo-guard/projection-build-record/v0",
         "projection_id": "repo-guard.docs.readme",
-        "model_identity": "2c73b23a209c77900eb09610112bb944ac3e0e773e71f5d65397fc3c633cd36d",
+        "model_identity": "72b5d44c4f8af2c674be93a0672ce811c3b28504911800d1abbfd78140532de4",
         "source_identities": [
           {
             "source_id": "cli-runtime",
             "algorithm": "sha256",
-            "digest": "80a9123e054d73d3f5d089718376a36cc4ea8f706412bf6003bb1654471df5f3"
+            "digest": "f3213fcd3c3700b5830bcdf865c7231031930cad9ebdf61728ceb2a694687978"
           },
           {
             "source_id": "document-model",
             "algorithm": "sha256",
-            "digest": "6b9cd4db260a3f2e87e2a81a0b522e53dfb96296745fec83e31d840c7e5540bf"
+            "digest": "31dda02d13fbc5e5d5b3273102923330d96ca0e446ee441c5571e35305b36871"
           },
           {
             "source_id": "renderer",
@@ -251,6 +260,11 @@
             "source_id": "rg-09",
             "algorithm": "sha256",
             "digest": "98e1548cb750037bfffbf0c5aa759b79507fa51d4dc78494e7b3b343bdf7ee8d"
+          },
+          {
+            "source_id": "rg-10",
+            "algorithm": "sha256",
+            "digest": "0bd5de5be9853bcf93f6620a58a561aa084cb018985cc0fc4a3298a00a0ae609"
           }
         ],
         "generator": {
@@ -260,7 +274,7 @@
         "configuration_digest": "4154f12d05c5a4233242972730be541ec2e280c493bf41bd7a9d56725c5586e1",
         "output_identity": {
           "algorithm": "sha256",
-          "digest": "5804283bb8e8a700f986fc99141b469cfb807f81cb45cfbd87fbaddf9cb34276"
+          "digest": "21b6ac32c5bd4066ac609a9d9eeef7001dc9dd4f4eb4b4731f45ebed973ce106"
         },
         "evidence": []
       },

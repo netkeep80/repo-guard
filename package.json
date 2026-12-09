@@ -1,6 +1,6 @@
 {
   "name": "repo-guard",
-  "version": "6.2.0",
+  "version": "6.3.0",
   "description": "Детерминированный локальный causal compiler требований, связей, ограничений и проекций",
   "type": "module",
   "main": "dist/repo-guard.mjs",
@@ -11,7 +11,8 @@
     "dist/",
     "docs/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    ".agents/skills/repo-guard-requirements/"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
