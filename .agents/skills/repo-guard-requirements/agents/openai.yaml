@@ -1,0 +1,4 @@
+interface:
+  display_name: "Требования и трассировка RepoGuard"
+  short_description: "Формулировать требования и проверять их трассировку"
+  default_prompt: "Используй $repo-guard-requirements для работы с требованиями и их трассировкой в этом проекте."

@@ -34,3 +34,9 @@ relations:
     target:
       kind: artifact
       path: "docs/cli-reference.md"
+  - predicates: [documents]
+    target: {kind: artifact, path: ".agents/skills/repo-guard-requirements/SKILL.md"}
+  - predicates: [documents]
+    target: {kind: artifact, path: ".agents/skills/repo-guard-requirements/agents/openai.yaml"}
+  - predicates: [documents]
+    target: {kind: artifact, path: ".agents/skills/repo-guard-requirements/references/examples.md"}
