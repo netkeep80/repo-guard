@@ -70,7 +70,7 @@ test("RG-10 complete preflight rejects modified retained, obsolete and unknown f
 test("RG-10 staged edit cannot be hidden behind old working bytes",()=>fixture(({old,consumer,oldFile,fail,commit})=>{
   oldFile("SKILL.md","old\n");commit("old");
   put(consumer,skill+"/SKILL.md","staged local change\n");git(consumer,"add",skill+"/SKILL.md");put(consumer,skill+"/SKILL.md","old\n");
-  assert.match(fail("--previous-root",old),/staged skill conflict/);
+  assert.match(fail("--previous-root",old),/(?:index|staged) skill conflict/);
 }));
 test("RG-10 partial old/new state resumes without re-creating obsolete paths",()=>fixture(({old,consumer,oldFile,pass,commit})=>{
   oldFile("SKILL.md","old\n");oldFile("references/examples.md","old example\n");oldFile("obsolete.md","old obsolete\n");commit("old");
@@ -86,4 +86,26 @@ test("RG-10 rejects symlinked destination before mutation",{skip:process.platfor
   const outside=join(temp,"outside");mkdirSync(outside);put(outside,"marker","keep");
   symlinkSync(outside,join(consumer,skill),"dir");
   const result=run();assert.equal(result.status,1);assert.match(result.stderr,/not a directory/);assert.deepEqual(readdirSync(outside),["marker"]);
+}));
+
+test("RG-10 no-op refuses a staged foreign value even when working bytes match",()=>fixture(({consumer,pass,fail,commit})=>{
+  pass();commit("installed");
+  put(consumer,skill+"/SKILL.md","foreign staged value\n");git(consumer,"add",skill+"/SKILL.md");
+  put(consumer,skill+"/SKILL.md",readFileSync(join(root,skill,"SKILL.md")));
+  assert.match(fail(),/index skill conflict/);
+}));
+test("RG-10 first install preserves locally removed tracked file",()=>fixture(({consumer,fail,commit})=>{
+  put(consumer,skill+"/SKILL.md",readFileSync(join(root,skill,"SKILL.md")));commit("preexisting");
+  rmSync(join(consumer,skill,"SKILL.md"));
+  assert.match(fail(),/locally removed indexed skill file/);
+}));
+test("RG-10 staging exact delivered bytes preserves same-pin no-op",()=>fixture(({consumer,pass,commit})=>{
+  commit("before");pass();git(consumer,"add",skill);
+  assert.match(pass(),/unchanged/);
+}));
+test("RG-10 tracked gitlink ancestor cannot be used as consumer directory",()=>fixture(({consumer,run,commit})=>{
+  const head=commit("before");
+  git(consumer,"update-index","--add","--cacheinfo","160000,"+head+","+skill);
+  const result=run();assert.equal(result.status,1,result.stderr);assert.match(result.stderr,/tracked skill ancestor conflict/);
+  assert.equal(existsSync(join(consumer,skill)),false);
 }));

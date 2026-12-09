@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync, readdirSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, renameSync, unlinkSync, rmdirSync, rmSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
-import { runGit } from "./git.mjs";
+import { readFileBytesAtRef, runGit } from "./git.mjs";
 const skillPath = ".agents/skills/repo-guard-requirements";
 function stat(path) {
     try {
@@ -89,6 +89,42 @@ function checkPrevious(current, previous, next, target) {
         }
     }
 }
+function indexState(root, previous, next, current) {
+    const indexed = new Map();
+    for (const entry of runGit(["ls-files", "--stage", "-z", "--", ".agents"], { cwd: root }).split("\0").filter(Boolean)) {
+        const match = /^(\d{6}) [0-9a-f]{40,64} ([0-3])\t([\s\S]+)$/.exec(entry);
+        if (!match) {
+            throw new Error("malformed Git index entry");
+        }
+        const [, mode, stage, path] = match;
+        const full = path;
+        if (skillPath.startsWith(full + "/") || full === skillPath) {
+            throw new Error("tracked skill ancestor conflict: " + full);
+        }
+        if (!full.startsWith(skillPath + "/")) {
+            continue;
+        }
+        if (stage !== "0" || (mode !== "100644" && mode !== "100755")) {
+            throw new Error("unsupported indexed skill path: " + full);
+        }
+        const key = full.slice(skillPath.length + 1);
+        const value = readFileBytesAtRef(":0", full, root);
+        if (!value || (!equal(value, previous.get(key)) && !equal(value, next.get(key)))) {
+            throw new Error("index skill conflict: " + full);
+        }
+        if (Buffer.isBuffer(next.get(key)) && !current.has(key)) {
+            throw new Error("locally removed indexed skill file: " + full);
+        }
+        indexed.set(key, value);
+    }
+    const staged = runGit(["diff", "--cached", "--name-only", "-z", "--", skillPath], { cwd: root }).split("\0").filter(Boolean);
+    for (const path of staged) {
+        const key = path.slice(skillPath.length + 1);
+        if (!sameTree(current, next) || !equal(indexed.get(key), next.get(key))) {
+            throw new Error("staged skill conflict: " + path);
+        }
+    }
+}
 export function runSkillSync(roots, args) {
     if (args.length !== 0 && (args.length !== 2 || args[0] !== "--previous-root")) {
         throw new Error("sync-skill accepts at most one --previous-root");
@@ -107,14 +143,11 @@ export function runSkillSync(roots, args) {
     const next = source(tool, true);
     const target = location(root);
     const current = snapshot(target);
+    checkPrevious(current, previous, next, target);
+    indexState(root, previous, next, current);
     if (sameTree(current, next)) {
         console.log("RepoGuard skill: unchanged");
         return 0;
-    }
-    checkPrevious(current, previous, next, target);
-    const staged = runGit(["diff", "--cached", "--name-only", "--", skillPath], { cwd: root }).trim();
-    if (staged) {
-        throw new Error("staged skill conflict: " + staged);
     }
     const gitDir = realpathSync(runGit(["rev-parse", "--absolute-git-dir"], { cwd: root }).trim());
     const device = lstatSync(gitDir).dev;
