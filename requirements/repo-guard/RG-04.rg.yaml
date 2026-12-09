@@ -226,3 +226,7 @@ relations:
     target:
       kind: artifact
       path: "dist/content-review.mjs"
+  - predicates: [documents]
+    target: {kind: artifact, path: ".agents/skills/repo-guard-requirements/SKILL.md"}
+  - predicates: [documents]
+    target: {kind: artifact, path: ".agents/skills/repo-guard-requirements/references/examples.md"}

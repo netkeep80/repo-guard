@@ -54,3 +54,5 @@ relations:
     target:
       kind: artifact
       path: "README.md"
+  - predicates: [documents]
+    target: {kind: artifact, path: ".agents/skills/repo-guard-requirements/SKILL.md"}
