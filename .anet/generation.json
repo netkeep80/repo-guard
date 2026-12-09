@@ -1,14 +1,14 @@
 {
   "schema": "anet-github-library-generation/research-1",
   "scope": "repo-guard.memory",
-  "generation": 17,
-  "predecessor_commit": "e805501cde2e87345530d7bc2f4954d0ca66d565",
+  "generation": 18,
+  "predecessor_commit": "a63c2b23d55701ad53c3ff0b3c8320e743807513",
   "root": {
-    "path": "/repo-guard-anet-g17.json",
-    "file_id": "file_000000002d1c824389af4c75d45dff23",
-    "library_file_id": "libfile_6aa9f7344dc08191b7bc5bf167f648e5",
-    "size_bytes": 8552,
-    "sha256": "ff526a315bf78bd0790698887d0e7692437198878b863165961cee570daaef7c"
+    "path": "/repo-guard-anet-g18(1).json",
+    "file_id": "file_0000000044d88210a57cd5ed2c7c4afc",
+    "library_file_id": "libfile_cd4fb4bda1008191b896f3e42776ef18",
+    "size_bytes": 8330,
+    "sha256": "50488d5dc8c931aa66152248579bea51c76a8fac84f4ec3c38cc944016219a74"
   },
   "application_effects_allowed": false
 }
