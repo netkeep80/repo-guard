@@ -1,4 +1,4 @@
-// One-time external acceptance witness; not a new runtime dependency.
+// Explicit external acceptance witness; run manually with GitHub/npm network access, not in regular CI.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, realpathSync } from "node:fs";

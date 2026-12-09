@@ -118,10 +118,11 @@ function indexState(root: string, previous: Tree, next: Tree, current: Tree) {
         }
         indexed.set(key, value);
     }
-    const staged = runGit(["diff", "--cached", "--name-only", "-z", "--", skillPath], { cwd: root }).split("\0").filter(Boolean);
+    const staged = runGit(["diff", "--cached", "--no-renames", "--name-only", "-z", "--", skillPath], { cwd: root }).split("\0").filter(Boolean);
     for (const path of staged) {
         const key = path.slice(skillPath.length + 1);
-        if (!sameTree(current, next) || !equal(indexed.get(key), next.get(key))) {
+        const expected = next.get(key);
+        if (!sameTree(current, next) || !equal(indexed.get(key), Buffer.isBuffer(expected) ? expected : undefined)) {
             throw new Error("staged skill conflict: " + path);
         }
     }

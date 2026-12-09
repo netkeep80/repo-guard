@@ -33,4 +33,4 @@ relations:
   - predicates: [documents]
     target: {kind: artifact, path: "docs/skill-integration.md"}
   - predicates: [verified_by]
-    target: {kind: artifact, path: "tests/test-880-client-witness.mjs"}
+    target: {kind: artifact, path: "tests/witness-880-client.mjs"}

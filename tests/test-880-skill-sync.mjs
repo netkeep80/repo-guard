@@ -81,6 +81,7 @@ test("RG-10 partial old/new state resumes without re-creating obsolete paths",()
 test("RG-10 file/directory transition is supported for recognized old content",()=>fixture(({old,consumer,oldFile,pass,commit})=>{
   oldFile("SKILL.md","old\n");oldFile("references","old regular file\n");commit("old");
   pass("--previous-root",old);assert.deepEqual(snapshot(join(consumer,skill)),source);
+  git(consumer,"add","-A","--",skill);assert.match(pass("--previous-root",old),/unchanged/);
 }));
 test("RG-10 rejects symlinked destination before mutation",{skip:process.platform==="win32"},()=>fixture(({temp,consumer,run})=>{
   const outside=join(temp,"outside");mkdirSync(outside);put(outside,"marker","keep");
