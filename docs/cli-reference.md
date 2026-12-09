@@ -25,3 +25,11 @@ Read-only advisory отчёт по изменившимся путям точн�
 ```bash
 repo-guard review-content --base <sha> --head <sha> --format json --parser-root <trusted-toolchain>
 ```
+
+### `sync-skill`
+
+Явная операция подключения/обновления проектного скила из выбранного checkout или установленного пакета. Работает в корне consumer; сравнивает байты прежней и новой поставок, отказывает при локальном конфликте до записи, сохраняет остальные навыки. Не меняет Git index, не создаёт commit, не обращается к сети. Инструкции для Action-only, отдельного checkout и пакета — в файле `docs/skill-integration.md` той же поставки.
+
+```bash
+repo-guard --repo-root "$CONSUMER" sync-skill --previous-root "$OLD_REPO_GUARD"
+```

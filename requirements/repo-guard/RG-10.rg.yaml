@@ -1,0 +1,36 @@
+format: repo-guard/requirement-v1
+id: RG-10
+normative: "### RG-10 — Воспроизводимая доставка проектного скила\n\n**`MUST`:** при подключении или обновлении RepoGuard потребитель получает весь каталог скила из выбранной закреплённой поставки в `.agents/skills/repo-guard-requirements/` своего репозитория. Доставка из checkout и установленного пакета воспроизводит один комплект байтов, доступный после commit и чистого clone. Повтор с тем же входом не меняет дерево. При обновлении принадлежность прежних файлов определяется содержимым прежней закреплённой поставки; выбывшие файлы удаляются только при совпадении с ней. Неизвестный или локально изменённый путь, неподдерживаемый тип файла либо конфликт с индексом выявляется до изменения файлов скила и сообщается с указанием пути. Соседние навыки, инструкции, Git index и read-only проверка остаются неизменными. После прерывания между файловыми операциями повтор с теми же входами в отсутствие параллельного редактирования приводит к целевому состоянию без потери данных.\n\nКритерии приёмки — сравнение состава и байтов Git, npm pack и чистого consumer clone; повтор без изменений; смена содержимого, удаление выбывшего файла, сохранение локальных правок при конфликте, восстановление после частично выполненного обновления; фактическое обнаружение клиентом Codex из корня и подпапки. Выбор скила моделью при каждом запросе, транзакционность всех файлов при аварии ОС и защита от параллельной модификации файлов не гарантируются."
+relations:
+  - predicates: [derives_from]
+    target: {kind: requirement, id: RG-06}
+  - predicates: [depends_on]
+    target: {kind: requirement, id: RG-05}
+  - predicates: [implemented_by]
+    target: {kind: artifact, path: "src/skill-sync.mts"}
+  - predicates: [implemented_by]
+    target: {kind: artifact, path: "dist/skill-sync.mjs"}
+  - predicates: [implemented_by]
+    target: {kind: artifact, path: "src/repo-guard.mts"}
+  - predicates: [implemented_by]
+    target: {kind: artifact, path: "dist/repo-guard.mjs"}
+  - predicates: [implemented_by]
+    target: {kind: artifact, path: "package.json"}
+  - predicates: [requires]
+    target: {kind: artifact, path: ".agents/skills/repo-guard-requirements/SKILL.md"}
+  - predicates: [requires]
+    target: {kind: artifact, path: ".agents/skills/repo-guard-requirements/references/examples.md"}
+  - predicates: [verified_by]
+    target: {kind: artifact, path: "tests/test-880-skill-sync.mjs"}
+  - predicates: [verified_by]
+    target: {kind: artifact, path: "tests/test-projection-package-consumer.mjs"}
+  - predicates: [verified_by]
+    target: {kind: artifact, path: "tests/test-cli-runtime.mjs"}
+  - predicates: [documents]
+    target: {kind: artifact, path: "README.md"}
+  - predicates: [documents]
+    target: {kind: artifact, path: "docs/cli-reference.md"}
+  - predicates: [documents]
+    target: {kind: artifact, path: "docs/skill-integration.md"}
+  - predicates: [verified_by]
+    target: {kind: artifact, path: "tests/witness-880-client.mjs"}
